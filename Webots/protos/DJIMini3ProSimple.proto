@@ -1,0 +1,449 @@
+#VRML_SIM R2025a utf8
+# Custom Mini 3 Pro UAV — simple primitive geometry
+# No external meshes required.
+
+EXTERNPROTO "Textures/MattePaint.proto"
+EXTERNPROTO "../protos/VL53L5CX.proto"
+
+PROTO DJIMini3ProSimple [
+  field SFVec3f translation 0 0 0.07
+  field SFRotation rotation 0 0 1 0
+  field SFString name "DJI Mini 3 Pro"
+  field SFString controller "mini3pro"
+  field MFString controllerArgs []
+  field SFString customData ""
+  field SFBool supervisor FALSE
+  field SFBool synchronization TRUE
+  field MFNode bodySlot []
+  field MFNode cameraSlot [ Camera { width 400 height 240 } ]
+]
+{
+  Robot {
+    translation IS translation
+    rotation IS rotation
+    children [
+      DEF BODY_SLOT Group { children IS bodySlot }
+
+      DEF BODY Shape {
+        appearance MattePaint { baseColor 0.15 0.15 0.15 }
+        geometry Box { size 0.138 0.083 0.030 }
+      }
+
+      DEF ARM_FL Pose {
+        translation 0.037 0.037 0.002
+        rotation 0 0 1 0.7854
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.2 0.2 0.2 }
+            geometry Cylinder { radius 0.006 height 0.100 }
+          }
+        ]
+      }
+
+      DEF ARM_FR Pose {
+        translation 0.037 -0.037 0.002
+        rotation 0 0 1 -0.7854
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.2 0.2 0.2 }
+            geometry Cylinder { radius 0.006 height 0.100 }
+          }
+        ]
+      }
+
+      DEF ARM_RL Pose {
+        translation -0.037 0.037 0.002
+        rotation 0 0 1 -0.7854
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.2 0.2 0.2 }
+            geometry Cylinder { radius 0.006 height 0.100 }
+          }
+        ]
+      }
+
+      DEF ARM_RR Pose {
+        translation -0.037 -0.037 0.002
+        rotation 0 0 1 0.7854
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.2 0.2 0.2 }
+            geometry Cylinder { radius 0.006 height 0.100 }
+          }
+        ]
+      }
+
+      DEF MOTOR_FL Pose {
+        translation 0.074 0.074 0.004
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.05 0.05 0.05 }
+            geometry Cylinder { radius 0.012 height 0.018 }
+          }
+        ]
+      }
+
+      DEF MOTOR_FR Pose {
+        translation 0.074 -0.074 0.004
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.05 0.05 0.05 }
+            geometry Cylinder { radius 0.012 height 0.018 }
+          }
+        ]
+      }
+
+      DEF MOTOR_RL Pose {
+        translation -0.074 0.074 0.004
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.05 0.05 0.05 }
+            geometry Cylinder { radius 0.012 height 0.018 }
+          }
+        ]
+      }
+
+      DEF MOTOR_RR Pose {
+        translation -0.074 -0.074 0.004
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.05 0.05 0.05 }
+            geometry Cylinder { radius 0.012 height 0.018 }
+          }
+        ]
+      }
+
+      DEF LEG_FL Pose {
+        translation 0.055 0.055 -0.042
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.1 0.1 0.1 }
+            geometry Box { size 0.006 0.006 0.056 }
+          }
+        ]
+      }
+
+      DEF LEG_FR Pose {
+        translation 0.055 -0.055 -0.042
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.1 0.1 0.1 }
+            geometry Box { size 0.006 0.006 0.056 }
+          }
+        ]
+      }
+
+      DEF LEG_RL Pose {
+        translation -0.055 0.055 -0.042
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.1 0.1 0.1 }
+            geometry Box { size 0.006 0.006 0.056 }
+          }
+        ]
+      }
+
+      DEF LEG_RR Pose {
+        translation -0.055 -0.055 -0.042
+        children [
+          Shape {
+            appearance MattePaint { baseColor 0.1 0.1 0.1 }
+            geometry Box { size 0.006 0.006 0.056 }
+          }
+        ]
+      }
+
+      DEF COMPASS Compass {}
+      DEF GPS GPS {}
+      DEF GYRO Gyro {}
+      DEF INERTIAL_UNIT InertialUnit {}
+
+      # Accelerometer — measures specific force (acceleration + gravity) in body frame.
+      # The real Mini 3 Pro IMU includes a 3-axis accelerometer; this matches that.
+      # In the controller, subtract gravity to get true linear acceleration:
+      #   ax_body = accel[0]
+      #   ay_body = accel[1]
+      #   az_body = accel[2] - 9.81   (remove gravity component)
+      DEF ACCELEROMETER Accelerometer {
+        name "accelerometer"
+      }
+
+      DEF FORWARD_SENSOR DistanceSensor {
+        translation 0.07 0 0
+        name "forward distance sensor"
+        lookupTable [ 0 0 0, 10 10 0 ]
+        type "sonar"
+      }
+
+      DEF BACKWARD_SENSOR DistanceSensor {
+        translation -0.07 0 0
+        rotation 0 0 1 3.14159
+        name "backward distance sensor"
+        lookupTable [ 0 0 0, 10 10 0 ]
+        type "sonar"
+      }
+
+      DEF DOWNWARD_SENSOR DistanceSensor {
+        translation 0 0 -0.03
+        rotation 0 1 0 1.5708
+        name "downward distance sensor"
+        lookupTable [ 0 0 0, 10 10 0 ]
+        type "laser"
+        aperture 0.005
+        numberOfRays 1
+      }
+
+
+      # VL53L5CX multizone ToF sensor — 8x8 zones, 45 deg FoV
+      # Custom PROTO node — see VL53L5CX.proto
+      VL53L5CX {
+        translation 0 0 -0.025
+        rotation 0 1 0 0
+      }
+
+      DEF LED_FL LED {
+        children [
+          Pose {
+            translation 0.069 0.069 0.005
+            children [
+              Shape {
+                appearance PBRAppearance {
+                  emissiveColor 1 0 0
+                  emissiveIntensity 5
+                }
+                geometry Sphere { radius 0.004 }
+              }
+            ]
+          }
+        ]
+        name "front left led"
+        boundingObject Sphere { radius 0.004 }
+        physics Physics { density -1 mass 0.001 }
+      }
+
+      DEF LED_FR LED {
+        children [
+          Pose {
+            translation 0.069 -0.069 0.005
+            children [
+              Shape {
+                appearance PBRAppearance {
+                  emissiveColor 0 1 0
+                  emissiveIntensity 5
+                }
+                geometry Sphere { radius 0.004 }
+              }
+            ]
+          }
+        ]
+        name "front right led"
+        boundingObject Sphere { radius 0.004 }
+        physics Physics { density -1 mass 0.001 }
+      }
+
+      DEF CAMERA_PITCH HingeJoint {
+        jointParameters HingeJointParameters {
+          axis 0 1 0
+          anchor 0.05 0 -0.018
+        }
+        device [
+          RotationalMotor { name "camera pitch" minPosition -1.5708 maxPosition 1.5708 }
+          PositionSensor { name "camera pitch sensor" }
+        ]
+        endPoint Solid {
+          translation 0.05 0 -0.018
+          children [
+            DEF CAMERA_ROLL HingeJoint {
+              jointParameters HingeJointParameters { anchor 0 0 0 }
+              device [
+                RotationalMotor { name "camera roll" minPosition -0.5 maxPosition 0.5 }
+                PositionSensor { name "camera roll sensor" }
+              ]
+              endPoint Solid {
+                children [
+                  Shape {
+                    appearance MattePaint { baseColor 0.08 0.08 0.08 }
+                    geometry Box { size 0.025 0.022 0.020 }
+                  }
+                  DEF CAMERA_SLOT Pose { children IS cameraSlot }
+                ]
+                name "camera roll"
+                boundingObject Box { size 0.025 0.022 0.020 }
+                physics Physics { density -1 mass 0.020 centerOfMass [ 0 0 0 ] }
+              }
+            }
+          ]
+          name "camera pitch"
+          boundingObject Box { size 0.020 0.022 0.020 }
+          physics Physics { density -1 mass 0.020 centerOfMass [ 0 0 0 ] }
+        }
+      }
+
+      DEF PROP_FL Propeller {
+        shaftAxis 0 0 1
+        centerOfThrust 0.074 0.074 0.010
+        thrustConstants 0.0000712 0
+        torqueConstants 0.00000142 0
+        fastHelixThreshold 50
+        device RotationalMotor { name "front left propeller" maxVelocity 576 maxTorque 8.2 }
+        fastHelix Solid { translation 0.074 0.074 0.010
+          children [
+            Pose {
+              translation 0 0 0.003
+              children [
+                Shape {
+                  appearance PBRAppearance {
+                    baseColor 0.2 0.2 0.2
+                    baseColorMap ImageTexture { url "Textures/fast_helix.png" }
+                    metalness 0
+                    roughness 0
+                  }
+                  geometry Cylinder { radius 0.075 height 0.001 side FALSE }
+                }
+              ]
+            }
+          ]
+        }
+        slowHelix Solid { translation 0.074 0.074 0.010
+          children [
+            Shape {
+              appearance MattePaint { baseColor 0.15 0.15 0.15 }
+              geometry Box { size 0.150 0.012 0.003 }
+            }
+          ]
+        }
+      }
+
+      DEF PROP_FR Propeller {
+        shaftAxis 0 0 1
+        centerOfThrust 0.074 -0.074 0.010
+        thrustConstants -0.0000712 0
+        torqueConstants 0.00000142 0
+        fastHelixThreshold 50
+        device RotationalMotor { name "front right propeller" maxVelocity 576 maxTorque 8.2 }
+        fastHelix Solid { translation 0.074 -0.074 0.010
+          children [
+            Pose {
+              translation 0 0 0.003
+              children [
+                Shape {
+                  appearance PBRAppearance {
+                    baseColor 0.2 0.2 0.2
+                    baseColorMap ImageTexture { url "Textures/fast_helix.png" }
+                    metalness 0
+                    roughness 0
+                  }
+                  geometry Cylinder { radius 0.075 height 0.001 side FALSE }
+                }
+              ]
+            }
+          ]
+        }
+        slowHelix Solid { translation 0.074 -0.074 0.010
+          children [
+            Shape {
+              appearance MattePaint { baseColor 0.15 0.15 0.15 }
+              geometry Box { size 0.150 0.012 0.003 }
+            }
+          ]
+        }
+      }
+
+      DEF PROP_RL Propeller {
+        shaftAxis 0 0 1
+        centerOfThrust -0.074 0.074 0.010
+        thrustConstants -0.0000712 0
+        torqueConstants 0.00000142 0
+        fastHelixThreshold 50
+        device RotationalMotor { name "rear left propeller" maxVelocity 576 maxTorque 8.2 }
+        fastHelix Solid { translation -0.074 0.074 0.010
+          children [
+            Pose {
+              translation 0 0 0.003
+              children [
+                Shape {
+                  appearance PBRAppearance {
+                    baseColor 0.2 0.2 0.2
+                    baseColorMap ImageTexture { url "Textures/fast_helix.png" }
+                    metalness 0
+                    roughness 0
+                  }
+                  geometry Cylinder { radius 0.075 height 0.001 side FALSE }
+                }
+              ]
+            }
+          ]
+        }
+        slowHelix Solid { translation -0.074 0.074 0.010
+          children [
+            Shape {
+              appearance MattePaint { baseColor 0.15 0.15 0.15 }
+              geometry Box { size 0.150 0.012 0.003 }
+            }
+          ]
+        }
+      }
+
+      DEF PROP_RR Propeller {
+        shaftAxis 0 0 1
+        centerOfThrust -0.074 -0.074 0.010
+        thrustConstants 0.0000712 0
+        torqueConstants 0.00000142 0
+        fastHelixThreshold 50
+        device RotationalMotor { name "rear right propeller" maxVelocity 576 maxTorque 8.2 }
+        fastHelix Solid { translation -0.074 -0.074 0.010
+          children [
+            Pose {
+              translation 0 0 0.003
+              children [
+                Shape {
+                  appearance PBRAppearance {
+                    baseColor 0.2 0.2 0.2
+                    baseColorMap ImageTexture { url "Textures/fast_helix.png" }
+                    metalness 0
+                    roughness 0
+                  }
+                  geometry Cylinder { radius 0.075 height 0.001 side FALSE }
+                }
+              ]
+            }
+          ]
+        }
+        slowHelix Solid { translation -0.074 -0.074 0.010
+          children [
+            Shape {
+              appearance MattePaint { baseColor 0.15 0.15 0.15 }
+              geometry Box { size 0.150 0.012 0.003 }
+            }
+          ]
+        }
+      }
+
+    ]
+
+    name IS name
+    model "DJI Mini 3 Pro (Simple)"
+
+    boundingObject Group {
+      children [
+        Box { size 0.138 0.083 0.030 }
+        Pose { translation 0.055 0.055 -0.042 children [ Box { size 0.008 0.008 0.056 } ] }
+        Pose { translation 0.055 -0.055 -0.042 children [ Box { size 0.008 0.008 0.056 } ] }
+        Pose { translation -0.055 0.055 -0.042 children [ Box { size 0.008 0.008 0.056 } ] }
+        Pose { translation -0.055 -0.055 -0.042 children [ Box { size 0.008 0.008 0.056 } ] }
+      ]
+    }
+
+    physics Physics {
+      density -1
+      mass 0.171
+      centerOfMass [ -0.011695 0 0 ]
+    }
+
+    controller IS controller
+    controllerArgs IS controllerArgs
+    customData IS customData
+    supervisor IS supervisor
+    synchronization IS synchronization
+  }
+}
