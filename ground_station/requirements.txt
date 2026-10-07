@@ -29,8 +29,9 @@ matplotlib>=3.7.0
 #   sensor_msgs    (LaserScan)
 # Run with: source /opt/ros/humble/setup.bash && python UGVAgent.py --real
 
-# Future: LLM Agent (uncomment when implementing Ollama integration)
-# ollama>=0.1.0
+# LLM Agent — Ollama HTTP client (used by orchestrator_agent.py)
+requests>=2.31.0
+# ollama Python SDK not needed — we talk to Ollama directly via its REST API
 
 # Future: Real DJI SDK (uncomment when deploying to real hardware)
 # dji-sdk-python

@@ -1,13 +1,21 @@
 """
 run.py — Ground Station Launcher
 =================================
-Starts vio.py, UAVAgent.py and orchestrator.py each in their own console window.
-Place this in the ground_station/ root folder.
+Starts every ground-station process in its own console window.
+
+Launch order:
+  1. mapper.py          — ToF occupancy grid (waits for Webots)
+  2. aruco_processor.py — ArUco detection relay
+  3. agent.py           — UAVAgent (drone mission executor)
+  4. ugv_agent.py       — UGVAgent (ground robot navigator)
+  5. orchestrator_agent.py — Ollama NL orchestrator (interactive CLI)
+                             OR orchestrator.py with --no-llm flag
 
 Usage:
-    python run.py                    # normal run
-    python run.py --visualize        # with live visualizer
-    python run.py --show-preview     # show VIO camera preview
+    python run.py                      # full run with LLM orchestrator
+    python run.py --no-llm             # default scan, skip Ollama
+    python run.py --ugv-only           # skip drone, use saved map
+    python run.py --command "find both markers"   # one-shot NL command
 """
 
 import os
@@ -21,21 +29,23 @@ import subprocess
 import platform
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
-ROOT        = os.path.dirname(os.path.abspath(__file__))
-VIO_PATH    = os.path.join(ROOT, "mapping", "mapper.py")
-AGENT_PATH   = os.path.join(ROOT, "UAVAgent", "UAVAgent.py")
-ARUCO_PATH   = os.path.join(ROOT, "mapping", "aruco_processor.py")
-UGV_AGENT_PATH = os.path.join(ROOT, "UGVAgent", "UGVAgent.py")
-ORCH_PATH   = os.path.join(ROOT, "orchestrator.py")
-OUTPUT_DIR  = os.path.join(ROOT, "mapping", "output")
+ROOT            = os.path.dirname(os.path.abspath(__file__))
+MAPPER_PATH     = os.path.join(ROOT, "mapping",   "mapper.py")
+ARUCO_PATH      = os.path.join(ROOT, "mapping",   "aruco_processor.py")
+AGENT_PATH      = os.path.join(ROOT, "UAVAgent",  "UAVAgent.py")
+UGV_AGENT_PATH  = os.path.join(ROOT, "UGVAgent",  "UGVAgent.py")
+ORCH_AGENT_PATH = os.path.join(ROOT, "orchestrator_agent.py")
+ORCH_PATH       = os.path.join(ROOT, "orchestrator.py")   # fallback / --no-llm
+OUTPUT_DIR      = os.path.join(ROOT, "mapping",   "output")
 
 IS_WINDOWS = platform.system() == "Windows"
 
-# Track temp files for cleanup
-_temp_files = []
+_temp_files: list = []
+
+
+# ── Cleanup ───────────────────────────────────────────────────────────────────
 
 def _cleanup():
-    """Remove all temporary batch files."""
     for f in _temp_files:
         try:
             if os.path.exists(f):
@@ -43,7 +53,6 @@ def _cleanup():
         except Exception:
             pass
 
-# Register cleanup for normal exit and signals
 atexit.register(_cleanup)
 
 def _signal_handler(sig, frame):
@@ -51,165 +60,219 @@ def _signal_handler(sig, frame):
     sys.exit(0)
 
 signal.signal(signal.SIGTERM, _signal_handler)
-if hasattr(signal, 'SIGBREAK'):  # Windows Ctrl+Break
+if hasattr(signal, "SIGBREAK"):
     signal.signal(signal.SIGBREAK, _signal_handler)
 
 
-def open_console(title: str, script: str, cwd: str, extra_args: list = []) -> subprocess.Popen:
-    """Open script in a new console window."""
-    cmd = [sys.executable, "-u", script] + extra_args
+# ── Console launcher ──────────────────────────────────────────────────────────
+
+def open_console(title: str, script: str, cwd: str,
+                 extra_args: list | None = None) -> subprocess.Popen:
+    """Open a Python script in a new console window."""
+    extra_args = extra_args or []
 
     if IS_WINDOWS:
-        import tempfile
-        pid_file = os.path.join(tempfile.gettempdir(), f'orch_{os.getpid()}.pid')
+        done_file = os.path.join(
+            tempfile.gettempdir(), f"orch_{os.getpid()}_{title.replace(' ','_')}.done"
+        )
         bat_lines = [
-            '@echo off',
+            "@echo off",
             f'cd /d "{cwd}"',
-            f'"{sys.executable}" -u "{script}"' + ((' ' + ' '.join(extra_args)) if extra_args else ''),
-            # Write exit signal when done
-            f'echo done > "{pid_file}.done"',
-            'pause',
+            f'"{sys.executable}" -u "{script}"'
+            + ((" " + " ".join(extra_args)) if extra_args else ""),
+            f'echo done > "{done_file}"',
+            "pause",
         ]
         bat = tempfile.NamedTemporaryFile(
-            mode='w', suffix='.bat', delete=False,
+            mode="w", suffix=".bat", delete=False,
             dir=tempfile.gettempdir()
         )
-        bat.write('\n'.join(bat_lines))
+        bat.write("\n".join(bat_lines))
         bat.close()
         _temp_files.append(bat.name)
-        _temp_files.append(pid_file + '.done')
+        _temp_files.append(done_file)
+
         proc = subprocess.Popen(
-            f'cmd /c start "{title}" "{bat.name}"',
-            shell=True,
+            f'cmd /c start "{title}" "{bat.name}"', shell=True
         )
-        # Store pid_file path on proc for later use
-        proc._done_file = pid_file + '.done'
+        proc._done_file = done_file
         return proc
+
     else:
-        # Linux/Mac: open new terminal
-        terminal_cmd = None
-        for term in ["gnome-terminal", "xterm", "konsole"]:
-            if subprocess.run(["which", term],
-                              capture_output=True).returncode == 0:
-                terminal_cmd = term
+        cmd = [sys.executable, "-u", script] + extra_args
+        terminal = None
+        for t in ("gnome-terminal", "xterm", "konsole", "xfce4-terminal"):
+            if subprocess.run(["which", t], capture_output=True).returncode == 0:
+                terminal = t
                 break
 
-        if terminal_cmd == "gnome-terminal":
-            return subprocess.Popen(
-                ["gnome-terminal", "--title", title, "--",
-                 sys.executable, "-u", script] + extra_args,
-                cwd=cwd
+        if terminal == "gnome-terminal":
+            proc = subprocess.Popen(
+                ["gnome-terminal", "--title", title, "--"] + cmd, cwd=cwd
             )
-        elif terminal_cmd:
-            return subprocess.Popen(
-                [terminal_cmd, "-T", title, "-e",
-                 f"{sys.executable} -u {script} {' '.join(extra_args)}"],
-                cwd=cwd
+        elif terminal in ("xterm", "xfce4-terminal"):
+            proc = subprocess.Popen(
+                [terminal, "-T", title, "-e", " ".join(cmd)], cwd=cwd
+            )
+        elif terminal == "konsole":
+            proc = subprocess.Popen(
+                ["konsole", "--title", title, "-e"] + cmd, cwd=cwd
             )
         else:
-            # Fallback — run in same console
             print(f"[RUN] No terminal found — running {title} in background")
-            return subprocess.Popen(cmd, cwd=cwd)
+            proc = subprocess.Popen(cmd, cwd=cwd)
+
+        proc._done_file = None
+        return proc
 
 
-def wait_for_vio(timeout: float = 60.0) -> bool:
-    """Wait until VIO telemetry server is accepting connections."""
-    import websocket
+# ── Readiness probes ──────────────────────────────────────────────────────────
+
+def wait_for_port(host: str, port: int, label: str,
+                  timeout: float = 60.0) -> bool:
+    """Poll a WebSocket port until it accepts connections."""
+    import websocket as _ws
     deadline = time.time() + timeout
-    print("[RUN] Waiting for Mapper telemetry server...")
+    print(f"[RUN] Waiting for {label} on ws://{host}:{port}...")
     while time.time() < deadline:
         try:
-            ws = websocket.WebSocket()
+            ws = _ws.WebSocket()
             ws.settimeout(1.0)
-            ws.connect("ws://127.0.0.1:8771")
+            ws.connect(f"ws://{host}:{port}")
             ws.close()
-            print("[RUN] Mapper ready ✓")
+            print(f"[RUN] {label} ready ✓")
             return True
         except Exception:
             time.sleep(0.5)
+    print(f"[RUN] TIMEOUT waiting for {label}")
     return False
 
 
+# ── Main ──────────────────────────────────────────────────────────────────────
+
 def main():
     parser = argparse.ArgumentParser(description="Ground Station Launcher")
-    parser.add_argument("--visualize", action="store_true",
-                        help="Pass --visualize to orchestrator")
+    parser.add_argument("--no-llm", action="store_true",
+                        help="Use orchestrator.py (rule-based) instead of Ollama")
     parser.add_argument("--ugv-only", action="store_true",
-                        help="Skip drone mission — use existing map for UGV navigation")
+                        help="Skip drone mission — use saved map for UGV navigation")
+    parser.add_argument("--command", "-c", metavar="TEXT",
+                        help="Pass a one-shot NL command to orchestrator_agent and exit")
+    parser.add_argument("--visualize", action="store_true",
+                        help="Pass --visualize to orchestrator (--no-llm mode only)")
     args = parser.parse_args()
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-    print("[RUN] Starting Ground Station...")
+    print("[RUN] Starting Ground Station")
     print(f"[RUN] Root: {ROOT}")
 
-    # ── Step 1: Open VIO console ──────────────────────────────────────────────
-    vio_args = []
+    procs = []
+
     if not args.ugv_only:
-        vio_proc = open_console(
-            title  = "Mapper — ToF Occupancy Grid",
-            script = VIO_PATH,
+        # ── 1. Mapper ─────────────────────────────────────────────────────────
+        p = open_console(
+            title  = "Mapper — ToF occupancy grid",
+            script = MAPPER_PATH,
             cwd    = os.path.join(ROOT, "mapping"),
-            extra_args = vio_args
         )
+        procs.append(p)
         print("[RUN] Mapper console opened")
 
-        if not wait_for_vio(timeout=30.0):
+        if not wait_for_port("127.0.0.1", 8771, "Mapper telemetry", timeout=60.0):
             print("[RUN] ERROR: Mapper failed to start — is Webots running?")
-            vio_proc.terminate()
             sys.exit(1)
 
-        agent_proc = open_console(
-            title  = "UAVAgent",
-            script = AGENT_PATH,
-            cwd    = os.path.join(ROOT, "UAVAgent"),
-        )
-        print("[RUN] UAVAgent console opened")
-        time.sleep(2.0)
-
-        aruco_proc = open_console(
+        # ── 2. ArUco processor ────────────────────────────────────────────────
+        p = open_console(
             title  = "ArUco Detector",
             script = ARUCO_PATH,
             cwd    = os.path.join(ROOT, "mapping"),
         )
+        procs.append(p)
         print("[RUN] ArUco Detector console opened")
 
-    # UGVAgent always opens
-    ugv_agent_proc = open_console(
+        # ── 3. UAVAgent ───────────────────────────────────────────────────────
+        p = open_console(
+            title  = "UAVAgent",
+            script = AGENT_PATH,
+            cwd    = os.path.join(ROOT, "UAVAgent"),
+        )
+        procs.append(p)
+        print("[RUN] UAVAgent console opened")
+
+        if not wait_for_port("127.0.0.1", 8780, "UAVAgent", timeout=30.0):
+            print("[RUN] ERROR: UAVAgent failed to start")
+            sys.exit(1)
+
+    # ── 4. UGVAgent (always) ──────────────────────────────────────────────────
+    p = open_console(
         title  = "UGVAgent",
         script = UGV_AGENT_PATH,
         cwd    = os.path.join(ROOT, "UGVAgent"),
     )
+    procs.append(p)
     print("[RUN] UGVAgent console opened")
-    time.sleep(1.0)
 
-    # ── Open Orchestrator console ──────────────────────────────────────────────
-    orch_args = ["--visualize"] if args.visualize else []
-    if args.ugv_only:
-        orch_args.append("--ugv-only")
-    orch_proc = open_console(
-        title  = "Orchestrator",
-        script = ORCH_PATH,
-        cwd    = ROOT,
-        extra_args = orch_args
-    )
-    print("[RUN] Orchestrator console opened")
-    print(f"[RUN] Map will be saved to: {OUTPUT_DIR}")
+    if not wait_for_port("127.0.0.1", 8781, "UGVAgent", timeout=30.0):
+        print("[RUN] ERROR: UGVAgent failed to start")
+        sys.exit(1)
 
+    # ── 5. Orchestrator ───────────────────────────────────────────────────────
+    if args.no_llm:
+        # Rule-based fallback
+        orch_args = ["--visualize"] if args.visualize else []
+        if args.ugv_only:
+            orch_args.append("--ugv-only")
+        orch_proc = open_console(
+            title      = "Orchestrator (rule-based)",
+            script     = ORCH_PATH,
+            cwd        = ROOT,
+            extra_args = orch_args,
+        )
+        print("[RUN] Rule-based orchestrator console opened")
 
-    # Wait for orchestrator to signal completion via done file
-    done_file = getattr(orch_proc, '_done_file', None)
+    else:
+        # Ollama LLM orchestrator
+        orch_args = []
+        if args.command:
+            orch_args += ["--command", args.command]
+        else:
+            # Interactive CLI — open in its own console so user can type
+            pass   # no extra args, defaults to CLI mode
+
+        orch_proc = open_console(
+            title      = "OrchestratorAgent (Ollama)",
+            script     = ORCH_AGENT_PATH,
+            cwd        = ROOT,
+            extra_args = orch_args,
+        )
+        print("[RUN] OrchestratorAgent console opened")
+        if not args.command:
+            print("[RUN] Type your mission command in the OrchestratorAgent window")
+
+    procs.append(orch_proc)
+
+    print()
+    print("[RUN] All processes started:")
+    print("       Mapper        ws://127.0.0.1:8771")
+    print("       UAVAgent      ws://127.0.0.1:8780")
+    print("       UGVAgent      ws://127.0.0.1:8781")
+    if not args.no_llm:
+        print("       OrchestratorAgent  ws://127.0.0.1:8790  (if --server)")
+    print()
+    print("[RUN] Press Ctrl+C to stop all processes")
+
+    done_file = getattr(orch_proc, "_done_file", None)
     try:
-        print("[RUN] Monitoring mission progress...")
         while True:
             if done_file and os.path.exists(done_file):
                 print("[RUN] Mission complete ✓")
                 break
             time.sleep(1.0)
     except KeyboardInterrupt:
-        print("[RUN] Aborted by user")
+        print("\n[RUN] Aborted by user")
     finally:
-        time.sleep(2.0)
+        time.sleep(1.0)
         _cleanup()
 
 
