@@ -341,6 +341,7 @@ class MapperModule:
         self._settling_frames   = 0      # frames remaining in settling window (no obstacle marking)
         self._prev_mission_item = None   # track mission item changes
         self._drone_path = []   # GPS positions recorded every frame
+        self._grid_initialized = False   # True after first map_start — grid persists across bands
 
     def _mark_scan_area_free(self):
         """Mark all non-obstacle cells as free."""
@@ -404,26 +405,42 @@ class MapperModule:
                 prev_active = self._prev_map_active
                 if not map_active:
                     if prev_active:
-                        print(f"[MAP] Paused at step={mission_step}({mission_item})")
+                        drone_alt = gps_pos[2] if gps_pos else 999.0
+                        is_final  = drone_alt < 0.3  # drone has landed → end of mission
+                        label     = "Final map_stop" if is_final else "Paused (mid-mission)"
+                        print(f"[MAP] {label} at step={mission_step}({mission_item}), alt={drone_alt:.2f}m")
+
                         if self._drone_path:
                             np.save("output/drone_path.npy", np.array(self._drone_path))
                             print(f"[MAP] Saved {len(self._drone_path)} drone path points")
 
                         self._grid.filter_isolated_points(min_neighbors=1, radius=0.6)
                         _state_set("occupancy_grid", self._grid.to_dict())
-                        print(f"[MAP] Final map: {self._grid.num_obstacle_points} obstacle pts, "
+                        print(f"[MAP] {'Final' if is_final else 'Cumulative'} map: "
+                              f"{self._grid.num_obstacle_points} obstacle pts, "
                               f"{(self._grid.grid == 0).sum()} free cells")
+
+                        if is_final:
+                            # Reset so next mission gets a clean grid
+                            self._grid_initialized = False
                     self._prev_map_active = False
                     continue
 
                 if not prev_active:
-                    print(f"[MAP] Resumed at step={mission_step}({mission_item})")
-                    self._tof_ground_base = None
-                    self._grid = HybridMap(
-                        grid_resolution=0.10, width=12.0, height=8.0,
-                        origin_x=-2.0, origin_y=-2.0,
-                    )
-                    _state_set("occupancy_grid", None)
+                    if not self._grid_initialized:
+                        # First map_start ever — create a fresh grid
+                        print(f"[MAP] Started (new grid) at step={mission_step}({mission_item})")
+                        self._tof_ground_base = None
+                        self._grid = HybridMap(
+                            grid_resolution=0.10, width=12.0, height=8.0,
+                            origin_x=-2.0, origin_y=-2.0,
+                        )
+                        _state_set("occupancy_grid", None)
+                        self._grid_initialized = True
+                    else:
+                        # Continuation band — keep existing grid, just resume accumulating
+                        print(f"[MAP] Resumed (continuing grid) at step={mission_step}({mission_item})")
+                        self._tof_ground_base = None
                 self._prev_map_active = True
 
                 self._frame_count += 1

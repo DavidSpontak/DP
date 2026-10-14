@@ -70,6 +70,31 @@ class UGVInterface(ABC):
     @abstractmethod
     def get_telemetry(self) -> dict: ...
 
+    # ── Trajectory recording ──────────────────────────────────────────────────
+    # goto() appends every polled odometry position here so the actual driven
+    # path (not just the waypoint list) can be saved for the visualizer.
+    # Positions are in the UGV's odometry frame — convert to world frame with
+    # the orchestrator's frame offset before plotting against the obstacle map.
+
+    def get_path_trace(self) -> list:
+        """Return the recorded [[x, y], ...] odometry trace since last clear."""
+        return list(getattr(self, "_path_trace", []))
+
+    def clear_path_trace(self) -> None:
+        """Reset the recorded trace — call at the start of a navigation task."""
+        self._path_trace = []
+
+    def _record_position(self, x: float, y: float) -> None:
+        if not hasattr(self, "_path_trace"):
+            self._path_trace = []
+        # Only store a point once it differs from the last by >1cm, so a
+        # 60-second goto() at 10Hz doesn't produce 600 near-identical points.
+        if self._path_trace:
+            lx, ly = self._path_trace[-1]
+            if math.hypot(x - lx, y - ly) < 0.01:
+                return
+        self._path_trace.append([float(x), float(y)])
+
     # ── Convenience helpers ───────────────────────────────────────────────────
 
     def get_position(self) -> list:
@@ -168,6 +193,8 @@ class UGVInterface(ABC):
             pos = telemetry.get("position", [0.0, 0.0, 0.0])
             cur_x, cur_y, cur_theta = pos[0], pos[1], pos[2]
 
+            self._record_position(cur_x, cur_y)
+
             dx = x - cur_x
             dy = y - cur_y
             distance = math.hypot(dx, dy)
@@ -177,22 +204,20 @@ class UGVInterface(ABC):
                 return True
 
             target_heading = math.atan2(dy, dx)
-            # Wrap heading error to [-pi, pi] — without this, a robot
-            # facing just past +pi/-pi from the target would compute a
-            # huge error and spin the long way around instead of the
-            # short way.
+            # Wrap heading error to [-pi, pi]
             heading_error = math.atan2(
                 math.sin(target_heading - cur_theta),
                 math.cos(target_heading - cur_theta),
             )
 
-            if abs(heading_error) > heading_tolerance:
-                # Phase 1: turn in place toward target heading first.
+            turning = abs(heading_error) > heading_tolerance
+
+            if turning:
+                # Phase 1: turn in place to face target
                 angular = angular_gain * heading_error
                 self.move(linear=0.0, angular=angular)
             else:
-                # Phase 2: drive forward, steering proportionally to
-                # remaining heading error to stay on course.
+                # Phase 2: drive forward with proportional steering
                 angular = angular_gain * heading_error
                 self.move(linear=linear_speed, angular=angular)
 

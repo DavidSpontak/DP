@@ -79,14 +79,14 @@ GPS_W   = 0.3
 # ── Position controller ───────────────────────────────────────────────────────
 POS_KP      = 1.5
 POS_KI      = 0.04
-POS_MAX_VEL = 1.5
+POS_MAX_VEL = 0.6
 VEL_KP      = 0.15
-MAX_TILT    = 0.30
+MAX_TILT    = 0.20
 
 # ── Settled detection ─────────────────────────────────────────────────────────
 SETTLED_ALT_TOL = 0.05
 SETTLED_POS_TOL = 0.10
-SETTLED_STEPS   = 150
+SETTLED_STEPS   = 250
 
 # ── Arrival ───────────────────────────────────────────────────────────────────
 ARRIVAL_DIST = 0.15

@@ -1,0 +1,177 @@
+════════════════════════════════════════════════════════════
+  OrchestratorAgent Test Results
+  Run at: 2026-10-07 16:11:26
+  13 test(s) selected
+  Port ranges:  GoalDriven=18700-18702  LLM=18710
+                Parametric=18720-18722  UGVTypes=18730
+════════════════════════════════════════════════════════════
+
+test_goal_driven_stops_early (__main__.TestGoalDrivenMission.test_goal_driven_stops_early) ... 
+  ┌─ INPUT ────────────────────────────────────────────
+  │  UAV task  → goal_driven  find_ugv=True  find_target=True
+  │  Max area  → 5.0×6.0 m  strip=2.0 m  (3 strips possible)
+  │  SLAM mock → fires UGV=[1.2,0.8] target=[3.5,2.1] after 1.0 s
+  │  UAV mock  → 1.2 s per strip (SLAM fires during strip 1)
+  [MockUAV:18700] task=scan area=5.0x2.0
+  [MockSLAM:18702] broadcasting UGV=[1.2, 0.8] target=[3.5, 2.1]
+  ├─ OUTPUT ───────────────────────────────────────────
+  │  Strip 1 result : {'strip': 1, 'area_y': 2.0, 'result': {'success': True, 'mission_items': 10}}
+  │  Total strips  : 1 of 3 max
+  │  Final detects : UGV=[1.2, 0.8]  target=[3.5, 2.1]
+  └────────────────────────────────────────────────────
+  ✓ PASS  (stopped at strip 1, never reached strip 3)
+ok
+test_altitude_clamped (__main__.TestLLMParsing.test_altitude_clamped) ... 
+  ┌─ INPUT  ──────────────────────────────────────────
+  │  NL command : 'fly at 99 metres above'
+  │  LLM output : {"uav_task": {"mode": "parametric", "altitude": 99}, "ugv_task": {"type": "wait", "description": ""}}
+  ├─ PARSED ──────────────────────────────────────────
+  │  UAV  mode=parametric  area=5.0×4.0  alt=10.0  strip=1.5
+  │  UGV  type=wait  desc=''
+  └───────────────────────────────────────────────────
+  ✓ PASS  (altitude clamped 99→10.0)
+ok
+test_bad_json_falls_back_to_defaults (__main__.TestLLMParsing.test_bad_json_falls_back_to_defaults) ... 
+  ┌─ INPUT  ──────────────────────────────────────────
+  │  NL command : 'complete gibberish input'
+  │  LLM output : 'this is not json at all'
+  ├─ PARSED ──────────────────────────────────────────
+  │  UAV  mode=parametric  area=5.0×4.0  alt=2.0  (all defaults)
+  │  UGV  type=navigate_to_target
+  └───────────────────────────────────────────────────
+  ✓ PASS  (graceful fallback to defaults)
+ok
+test_goal_driven (__main__.TestLLMParsing.test_goal_driven) ... 
+  ┌─ INPUT  ──────────────────────────────────────────
+  │  NL command : 'find both the robot and the target marker'
+  │  LLM output : {"uav_task": {"mode": "goal_driven", "find_ugv": true, "find_target": true, "altitude": 2.0}, "ugv_task": {"type": "navigate_to_target", "description": "navigate to found target"}}
+  ├─ PARSED ──────────────────────────────────────────
+  │  UAV  mode=goal_driven  area=5.0×4.0  alt=2.0  strip=1.5
+  │       find_ugv=True  find_target=True  max=18.0×18.0
+  │  UGV  type=navigate_to_target  desc='navigate to found target'
+  └───────────────────────────────────────────────────
+  ✓ PASS
+ok
+test_parametric_defaults (__main__.TestLLMParsing.test_parametric_defaults)
+Missing fields fall back to defaults. ... 
+  ┌─ INPUT  ──────────────────────────────────────────
+  │  NL command : 'scan the area'
+  │  LLM output : {"uav_task": {"mode": "parametric"}, "ugv_task": {"type": "navigate_to_target", "description": "go to target"}}
+  ├─ PARSED ──────────────────────────────────────────
+  │  UAV  mode=parametric  area=5.0×4.0  alt=2.0  strip=1.5
+  │  UGV  type=navigate_to_target  desc='go to target'
+  └───────────────────────────────────────────────────
+  ✓ PASS  (missing fields defaulted)
+ok
+test_parametric_full (__main__.TestLLMParsing.test_parametric_full) ... 
+  ┌─ INPUT  ──────────────────────────────────────────
+  │  NL command : 'scan 6 by 5 metres at 2.5 m altitude then navigate to target'
+  │  LLM output : {"uav_task": {"mode": "parametric", "area_x": 6, "area_y": 5, "altitude": 2.5, "strip_width": 1.2}, "ugv_task": {"type": "navigate_to_target", "description": "navigate after scan"}}
+  ├─ PARSED ──────────────────────────────────────────
+  │  UAV  mode=parametric  area=6.0×5.0  alt=2.5  strip=1.2
+  │  UGV  type=navigate_to_target  desc='navigate after scan'
+  └───────────────────────────────────────────────────
+  ✓ PASS
+ok
+test_ugv_patrol (__main__.TestLLMParsing.test_ugv_patrol) ... 
+  ┌─ INPUT  ──────────────────────────────────────────
+  │  NL command : 'search the whole area then make the robot patrol between the markers'
+  │  LLM output : {"uav_task": {"mode": "goal_driven", "find_ugv": true, "find_target": true}, "ugv_task": {"type": "patrol", "description": "patrol between ugv start and target"}}
+  ├─ PARSED ──────────────────────────────────────────
+  │  UAV  mode=goal_driven  area=5.0×4.0  alt=2.0  strip=1.5
+  │       find_ugv=True  find_target=True  max=18.0×18.0
+  │  UGV  type=patrol  desc='patrol between ugv start and target'
+  └───────────────────────────────────────────────────
+  ✓ PASS
+ok
+test_ugv_wait (__main__.TestLLMParsing.test_ugv_wait) ... 
+  ┌─ INPUT  ──────────────────────────────────────────
+  │  NL command : "scan only, don't move the robot"
+  │  LLM output : {"uav_task": {"mode": "parametric", "area_x": 5, "area_y": 4}, "ugv_task": {"type": "wait", "description": "robot stays in place"}}
+  ├─ PARSED ──────────────────────────────────────────
+  │  UAV  mode=parametric  area=5.0×4.0  alt=2.0  strip=1.5
+  │  UGV  type=wait  desc='robot stays in place'
+  └───────────────────────────────────────────────────
+  ✓ PASS
+ok
+test_parametric_end_to_end (__main__.TestParametricMission.test_parametric_end_to_end)
+UAVAgent gets scan task, then UGVAgent gets navigate task. ...   [MockSLAM:18722] broadcasting UGV=[1.2, 0.8] target=[3.5, 2.1]
+
+  ┌─ INPUT ────────────────────────────────────────────
+  │  UAV task sent → scan  area=6.0×5.0 m  alt=2.0 m  strip=1.5 m
+  │  UGV task      → navigate_to_target
+  │  SLAM mock     → UGV=[1.2, 0.8]  target=[3.5, 2.1]
+  [MockUAV:18720] task=scan area=6.0x5.0
+  [MockUGV:18721] task=navigate 1 waypoints
+  ├─ OUTPUT ───────────────────────────────────────────
+  │  UAVAgent received : {"type": "scan", "area_x": 6.0, "area_y": 5.0, "altitude": 2.0, "strip_width": 1.5}
+  │  UAV result        : {'success': True, 'mission_items': 10}
+  │  Detections after  : UGV=[1.2, 0.8]  target=[3.5, 2.1]
+  │  UGVAgent received : type=navigate  waypoints=[{"x": 3.5, "y": 2.1}]
+  │  UGV result        : {'success': True, 'visited': [{'x': 3.5, 'y': 2.1}]}
+  └────────────────────────────────────────────────────
+  ✓ PASS
+ok
+test_navigate_to_target (__main__.TestUGVTaskTypes.test_navigate_to_target) ... 
+  ┌─ INPUT ────────────────────────────────────────────
+  │  UGV position : [1.0, 1.0]
+  │  Target pos   : [3.5, 2.0]
+  │  Task type    : navigate_to_target
+  [MockUGV:18730] task=navigate 1 waypoints
+  ├─ OUTPUT ───────────────────────────────────────────
+  │  Sent to UGV  : type=navigate
+  │  Waypoints    : [{"x": 3.5, "y": 2.0}]
+  │  Result       : {'success': True, 'visited': [{'x': 3.5, 'y': 2.0}]}
+  └────────────────────────────────────────────────────
+  ✓ PASS  (1 waypoints, last={'x': 3.5, 'y': 2.0})
+ok
+test_no_target_skips_navigate (__main__.TestUGVTaskTypes.test_no_target_skips_navigate) ... 
+  ┌─ INPUT ────────────────────────────────────────────
+  │  UGV position : [1.0, 1.0]
+  │  Target pos   : None
+  │  Task type    : navigate_to_target
+  ├─ OUTPUT ───────────────────────────────────────────
+  │  UGVAgent     : not contacted (skipped)
+  │  Result       : {'skipped': True, 'reason': 'target_not_found'}
+  └────────────────────────────────────────────────────
+  ✓ PASS  (gracefully skipped — no target in detection state)
+ok
+test_patrol (__main__.TestUGVTaskTypes.test_patrol) ... 
+  ┌─ INPUT ────────────────────────────────────────────
+  │  UGV position : [1.0, 1.0]
+  │  Target pos   : [3.5, 2.0]
+  │  Task type    : patrol
+  [MockUGV:18730] task=navigate 2 waypoints
+  ├─ OUTPUT ───────────────────────────────────────────
+  │  Sent to UGV  : type=navigate
+  │  Waypoints    : [{"x": 1.0, "y": 1.0}, {"x": 3.5, "y": 2.0}]
+  │  Result       : {'success': True, 'visited': [{'x': 1.0, 'y': 1.0}, {'x': 3.5, 'y': 2.0}]}
+  └────────────────────────────────────────────────────
+  ✓ PASS  (2 waypoints covering UGV start + target)
+ok
+test_wait_skips_ugv (__main__.TestUGVTaskTypes.test_wait_skips_ugv) ... 
+  ┌─ INPUT ────────────────────────────────────────────
+  │  UGV position : [1.0, 1.0]
+  │  Target pos   : [3.5, 2.0]
+  │  Task type    : wait
+  ├─ OUTPUT ───────────────────────────────────────────
+  │  UGVAgent     : not contacted (skipped)
+  │  Result       : {'skipped': True, 'reason': 'wait'}
+  └────────────────────────────────────────────────────
+  ✓ PASS  (UGVAgent correctly not contacted)
+ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 16.448s
+
+OK
+
+════════════════════════════════════════════════════════════
+  SUMMARY
+  Tests run    : 13
+  Passed       : 13
+  Failures     : 0
+  Errors       : 0
+  Result       : PASSED
+════════════════════════════════════════════════════════════
+  Full log saved to: test_results.txt

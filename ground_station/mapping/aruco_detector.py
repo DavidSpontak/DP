@@ -64,6 +64,7 @@ class ArucoDetector:
         self._detections   = {}
         self._best         = {}
         self._obstacle_pts = None
+        self._locked       = set()   # marker IDs whose position is finalised
         print(f"[ArUco] Detector ready — watching for markers {MARKER_UGV} (UGV) "
               f"and {MARKER_TARGET} (target)")
 
@@ -82,6 +83,8 @@ class ArucoDetector:
         for i, marker_id in enumerate(ids.flatten()):
             if marker_id not in (MARKER_UGV, MARKER_TARGET):
                 continue
+            if marker_id in self._locked:
+                continue   # already snapped — position is final
 
             corner  = corners[i][0]
             cx_px   = corner[:, 0].mean()
@@ -128,12 +131,13 @@ class ArucoDetector:
             marker_heading = math.atan2(math.sin(marker_heading),
                                         math.cos(marker_heading))  # normalize
 
-            # For UGV marker — snap to nearest ToF obstacle cluster
+            # For UGV marker — snap to nearest ToF obstacle cluster, then lock
             if marker_id == MARKER_UGV and self._obstacle_pts:
                 snapped = self._snap_to_tof_cluster(world_x, world_y)
                 if snapped:
                     world_x, world_y = snapped
-                    print(f"[ArUco] UGV snapped to ToF cluster: ({world_x:.2f}, {world_y:.2f})")
+                    self._locked.add(marker_id)
+                    print(f"[ArUco] UGV snapped+LOCKED at ({world_x:.2f}, {world_y:.2f})")
 
             # Distance from image center for quality
             cx_offset = cx_px - CX

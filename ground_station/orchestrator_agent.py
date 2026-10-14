@@ -19,7 +19,7 @@ Flow
 
   2. UAVAgent executes scan (strips expand until markers found in goal_driven mode)
 
-  3. OrchestratorAgent receives detections from SLAM telemetry
+  3. OrchestratorAgent receives detections from mapper telemetry (port 8771)
 
   4. PathPlanner (RRT*) computes collision-free waypoints for UGV
 
@@ -66,7 +66,27 @@ try:
     _PATH_PLANNER_AVAILABLE = True
 except ImportError:
     _PATH_PLANNER_AVAILABLE = False
+    PathPlanner = None  # type: ignore[assignment,misc]
     print("[ORCH] WARNING: path_planner not found — UGV waypoints will be direct line")
+
+try:
+    import sys as _sys, os as _os
+    _sys.path.insert(0, _os.path.join(_HERE, "mapping"))
+    from visualizer import StateBroadcaster as _StateBroadcaster
+    _visualizer_available = True
+except ImportError:
+    _visualizer_available = False
+    class _StateBroadcaster:
+        def save_map(self, *a, **kw): pass
+
+# Minimal shared-state shim used only by _save_map
+class _SharedState:
+    def __init__(self):
+        self._data = {}
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+    def set(self, key, value):
+        self._data[key] = value
 
 
 # ── Ports / endpoints ─────────────────────────────────────────────────────────
@@ -74,7 +94,7 @@ OLLAMA_URL        = "http://localhost:11434/api/chat"
 OLLAMA_MODEL      = "qwen2.5:3b"
 UAV_AGENT_URI     = "ws://127.0.0.1:8780"
 UGV_AGENT_URI     = "ws://127.0.0.1:8781"
-SLAM_TEL_URI      = "ws://127.0.0.1:8771"
+MAPPER_TEL_URI    = "ws://127.0.0.1:8771"
 AGENT_SERVER_PORT = 8790
 
 # ── Scan defaults ─────────────────────────────────────────────────────────────
@@ -82,8 +102,8 @@ DEFAULT_ALTITUDE    = 2.0
 DEFAULT_AREA_X      = 5.0
 DEFAULT_AREA_Y      = 4.0
 DEFAULT_STRIP_WIDTH = 1.5
-MAX_AREA_X          = 18.0
-MAX_AREA_Y          = 18.0
+MAX_AREA_X          = 7.0
+MAX_AREA_Y          = 7.0
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -103,7 +123,7 @@ class OllamaClient:
             "options":  {"temperature": temperature},
         }
         try:
-            resp = requests.post(self._url, json=payload, timeout=60)
+            resp = requests.post(self._url, json=payload, timeout=300)
             resp.raise_for_status()
             return resp.json()["message"]["content"].strip()
         except requests.exceptions.ConnectionError:
@@ -335,14 +355,14 @@ class DetectionState:
         return f"UGV={u}  target={t}"
 
 
-def _slam_poller(det: DetectionState, stop: threading.Event):
-    """Background thread: keeps DetectionState up-to-date from SLAM telemetry."""
+def _mapper_poller(det: DetectionState, stop: threading.Event):
+    """Background thread: keeps DetectionState up-to-date from mapper telemetry."""
     while not stop.is_set():
         try:
             ws = websocket.WebSocket()
-            ws.connect(SLAM_TEL_URI)
+            ws.connect(MAPPER_TEL_URI)
             ws.settimeout(2.0)
-            print("[SLAM] Telemetry connected")
+            print("[MAP] Telemetry connected")
             while not stop.is_set():
                 try:
                     raw = ws.recv()
@@ -355,7 +375,7 @@ def _slam_poller(det: DetectionState, stop: threading.Event):
             ws.close()
         except Exception as e:
             if not stop.is_set():
-                print(f"[SLAM] Reconnecting in 3 s ({e})")
+                print(f"[MAP] Reconnecting in 3 s ({e})")
                 stop.wait(3.0)
 
 
@@ -381,14 +401,20 @@ def _connect_ws(uri: str, label: str, retries: int = 10) -> websocket.WebSocket:
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _uav_scan(uav: UAVIntent, area_x: float, area_y: float,
-              timeout: float = 1800.0) -> dict:
+              timeout: float = 1800.0,
+              already_flying: bool = False,
+              keep_flying: bool = False,
+              start_left: bool = False) -> dict:
     """Send one scan task to UAVAgent and wait for result."""
     task = {
-        "type":        "scan",
-        "area_x":      area_x,
-        "area_y":      area_y,
-        "altitude":    uav.altitude,
-        "strip_width": uav.strip_width,
+        "type":           "scan",
+        "area_x":         area_x,
+        "area_y":         area_y,
+        "altitude":       uav.altitude,
+        "strip_width":    uav.strip_width,
+        "already_flying": already_flying,
+        "keep_flying":    keep_flying,
+        "start_left":     start_left,
     }
     ws = _connect_ws(UAV_AGENT_URI, "UAV")
     ws.settimeout(timeout)
@@ -411,32 +437,55 @@ def run_uav_parametric(uav: UAVIntent, det: DetectionState) -> dict:
 
 def run_uav_goal_driven(uav: UAVIntent, det: DetectionState) -> list[dict]:
     """
-    Mode: expand strips until find_ugv and find_target are both satisfied.
-    Returns list of per-strip results.
+    Mode: scan incrementally expanding bands until find_ugv and find_target
+    are both satisfied.  Each pass covers only the NEW slice of area_y so the
+    drone never re-covers ground it has already scanned.
+    Returns list of per-band results.
     """
     print(f"\n[UAV] Goal-driven — find_ugv={uav.find_ugv} find_target={uav.find_target} "
-          f"max={uav.max_area_x}×{uav.max_area_y} m")
+          f"max={uav.max_area_x}×{uav.max_area_y} m  strip={uav.strip_width} m")
 
-    num_strips   = max(1, math.ceil(uav.max_area_y / uav.strip_width))
+    num_bands    = max(1, math.ceil(uav.max_area_y / uav.strip_width))
     scan_results = []
+    prev_y       = 0.0    # y already covered
+    start_left   = False  # first band always starts flying right (+X)
 
-    for strip_idx in range(1, num_strips + 1):
+    for band_idx in range(1, num_bands + 1):
         if det.found_all(uav.find_ugv, uav.find_target):
-            print(f"[UAV] All targets found before strip {strip_idx} — done")
+            print(f"[UAV] All targets found before band {band_idx} — done")
             break
 
-        current_y = min(strip_idx * uav.strip_width, uav.max_area_y)
-        print(f"\n[UAV] Strip {strip_idx}/{num_strips} — {uav.max_area_x}×{current_y:.1f} m")
+        current_y  = min(band_idx * uav.strip_width, uav.max_area_y)
+        band_depth = current_y - prev_y          # height of this new slice
+        print(f"\n[UAV] Band {band_idx}/{num_bands} — "
+              f"y {prev_y:.1f}→{current_y:.1f} m  "
+              f"({'←' if start_left else '→'} first)")
 
+        is_last = (band_idx == num_bands)
         try:
-            result = _uav_scan(uav, uav.max_area_x, current_y)
-            scan_results.append({"strip": strip_idx, "area_y": current_y, "result": result})
+            result = _uav_scan(
+                uav, uav.max_area_x, band_depth,
+                already_flying=(band_idx > 1),
+                keep_flying=not is_last,
+                start_left=start_left,
+            )
+            # Next band starts in whatever direction this one ended
+            print(f"[UAV] Band {band_idx} result: {result}")
+            start_left = result.get("ends_left", not start_left)
+            print(f"[UAV] Next band start_left={start_left}")
+            scan_results.append({
+                "band":    band_idx,
+                "y_from":  prev_y,
+                "y_to":    current_y,
+                "result":  result,
+            })
         except Exception as e:
-            print(f"[UAV] Strip {strip_idx} failed: {e}")
-            scan_results.append({"strip": strip_idx, "error": str(e)})
+            print(f"[UAV] Band {band_idx} failed: {e}")
+            scan_results.append({"band": band_idx, "error": str(e)})
             break
 
-        print(f"[UAV] After strip {strip_idx}: {det.summary()}")
+        prev_y = current_y
+        print(f"[UAV] After band {band_idx}: {det.summary()}")
 
         if det.found_all(uav.find_ugv, uav.find_target):
             print("[UAV] All targets found — stopping scan")
@@ -452,37 +501,82 @@ def run_uav_goal_driven(uav: UAVIntent, det: DetectionState) -> list[dict]:
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _plan_waypoints(start: Optional[list], goals: list[list],
-                    occ_grid: Optional[dict]) -> list[dict]:
+                    occ_grid: Optional[dict],
+                    offset_x: float = 0.0, offset_y: float = 0.0) -> list[dict]:
     """
     Use PathPlanner (RRT*) to compute collision-free waypoints for each goal.
     Falls back to direct line if planner unavailable or start unknown.
+
+    All inputs (start, goals) are in world frame.
+    Output waypoints are converted to UGV odometry frame via offset_x/offset_y.
+    offset = ugv_world_pos - ugv_odom_pos, computed before calling this.
     """
     if not goals:
         return []
 
+    def to_odom(pt):
+        return {"x": float(pt[0]) - offset_x, "y": float(pt[1]) - offset_y}
+
     # Waypoint format UGVAgent expects: [{"x": float, "y": float}, ...]
     if not _PATH_PLANNER_AVAILABLE or occ_grid is None:
         print("[UGV] Path planner unavailable — using direct waypoints")
-        return [{"x": float(g[0]), "y": float(g[1])} for g in goals]
+        return [to_odom(g) for g in goals]
 
     if start is None:
         print("[UGV] UGV start position unknown — using direct waypoints")
-        return [{"x": float(g[0]), "y": float(g[1])} for g in goals]
+        return [to_odom(g) for g in goals]
 
     try:
         planner = PathPlanner(occ_grid)
-        start_t = (float(start[0]), float(start[1]))
+        start_t  = (float(start[0]), float(start[1]))
         goal_pts = [(float(g[0]), float(g[1])) for g in goals]
 
         raw_path = planner.plan_tour(start_t, goal_pts)
         if raw_path:
-            return [{"x": float(p[0]), "y": float(p[1])} for p in raw_path]
+            return [to_odom(p) for p in raw_path]
         else:
             print("[UGV] RRT* returned empty path — using direct waypoints")
-            return [{"x": float(g[0]), "y": float(g[1])} for g in goals]
+            return [to_odom(g) for g in goals]
     except Exception as e:
         print(f"[UGV] Path planning error: {e} — using direct waypoints")
-        return [{"x": float(g[0]), "y": float(g[1])} for g in goals]
+        return [to_odom(g) for g in goals]
+
+
+def _get_ugv_odom_offset(ugv_world_pos: list) -> tuple:
+    """
+    Compute (offset_x, offset_y) to convert world-frame coords to UGV odometry frame.
+
+    ArUco detections are in Webots world frame.
+    UGV goto() navigates in odometry frame (starts at 0,0 at boot).
+    We resolve this by:
+      1. Fetching the UGV's current odometry position from burger_controller
+      2. We know the UGV's world position from ArUco
+      3. offset = world_pos - odom_pos  →  odom_target = world_target - offset
+    """
+    try:
+        import websocket as _ws
+        w = _ws.WebSocket()
+        w.connect("ws://127.0.0.1:8766")
+        w.settimeout(2.0)
+        w.send(json.dumps({"type": "telemetry"}))
+        tel = json.loads(w.recv())
+        w.close()
+        odom = tel.get("position", [0.0, 0.0, 0.0])
+        ox, oy = odom[0], odom[1]
+        wx, wy = float(ugv_world_pos[0]), float(ugv_world_pos[1])
+        offset_x = wx - ox
+        offset_y = wy - oy
+        print(f"[UGV] Frame offset: world({wx:.2f},{wy:.2f}) - odom({ox:.2f},{oy:.2f})"
+              f" = ({offset_x:.2f},{offset_y:.2f})")
+        return offset_x, offset_y
+    except Exception as e:
+        print(f"[UGV] Could not fetch UGV odometry for frame offset: {e} — using (0,0)")
+        return 0.0, 0.0
+
+
+def _world_to_odom(world_pt: list, offset_x: float, offset_y: float) -> dict:
+    """Convert a world-frame [x, y, ...] point to UGV odometry frame waypoint."""
+    return {"x": float(world_pt[0]) - offset_x, "y": float(world_pt[1]) - offset_y}
 
 
 def run_ugv(ugv: UGVIntent, det: DetectionState) -> dict:
@@ -493,6 +587,13 @@ def run_ugv(ugv: UGVIntent, det: DetectionState) -> dict:
 
     print(f"\n[UGV] Task: {ugv.type}  ({ugv.description})")
     print(f"[UGV] UGV at {ugv_pos}  target at {target_pos}")
+
+    # Compute world→odometry frame offset using ArUco UGV position + live odometry
+    if ugv_pos is not None:
+        _odom_offset_x, _odom_offset_y = _get_ugv_odom_offset(ugv_pos)
+    else:
+        _odom_offset_x, _odom_offset_y = 0.0, 0.0
+        print("[UGV] UGV world position unknown — frame offset cannot be computed")
 
     if ugv.type == "wait":
         print("[UGV] Task type 'wait' — UGV stays in place")
@@ -531,13 +632,20 @@ def run_ugv(ugv: UGVIntent, det: DetectionState) -> dict:
         else:
             return {"skipped": True, "reason": "unknown_task_and_no_target"}
 
-    waypoints = _plan_waypoints(ugv_pos, goals, occ_grid)
+    waypoints = _plan_waypoints(ugv_pos, goals, occ_grid,
+                                offset_x=_odom_offset_x, offset_y=_odom_offset_y)
     print(f"[UGV] {len(waypoints)} waypoints planned")
 
     if not waypoints:
         return {"success": False, "reason": "no_path"}
 
-    task = {"type": "navigate", "waypoints": waypoints}
+    # Send the frame offset too, so UGVAgent can save the driven path in
+    # world frame (odom + offset) and it lines up with the obstacle map.
+    task = {
+        "type":        "navigate",
+        "waypoints":   waypoints,
+        "odom_offset": [_odom_offset_x, _odom_offset_y],
+    }
     try:
         ws = _connect_ws(UGV_AGENT_URI, "UGV", retries=5)
         ws.settimeout(3600.0)
@@ -545,10 +653,20 @@ def run_ugv(ugv: UGVIntent, det: DetectionState) -> dict:
         result = json.loads(ws.recv())
         ws.close()
         print(f"[UGV] Done: {result}")
+        # Hand the planned waypoints back in world frame so the caller can
+        # draw them on the map (waypoints themselves are in odom frame).
+        result["waypoints_world"] = [
+            [w["x"] + _odom_offset_x, w["y"] + _odom_offset_y] for w in waypoints
+        ]
         return result
     except Exception as e:
         print(f"[UGV] Not available: {e}")
-        return {"error": str(e)}
+        return {
+            "error": str(e),
+            "waypoints_world": [
+                [w["x"] + _odom_offset_x, w["y"] + _odom_offset_y] for w in waypoints
+            ],
+        }
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -570,12 +688,12 @@ class OrchestratorAgent:
         self._thread: Optional[threading.Thread] = None
 
     def start(self):
-        """Start background SLAM telemetry poller."""
+        """Start background mapper telemetry poller."""
         self._thread = threading.Thread(
-            target=_slam_poller, args=(self._det, self._stop), daemon=True
+            target=_mapper_poller, args=(self._det, self._stop), daemon=True
         )
         self._thread.start()
-        print("[ORCH] SLAM poller started")
+        print("[ORCH] Mapper poller started")
 
     def stop(self):
         self._stop.set()
@@ -614,8 +732,18 @@ class OrchestratorAgent:
 
         print(f"\n[ORCH] UAV phase complete. Detections: {self._det.summary()}")
 
+        # ── Save map after UAV scan ──────────────────────────────────────────
+        self._save_map()
+
         # ── Phase 2: UGV navigation ──────────────────────────────────────────
         ugv_result = run_ugv(intent.ugv, self._det)
+
+        # ── Re-save map AFTER the UGV has driven ─────────────────────────────
+        # The first save above happens before the UGV moves, so it can't
+        # contain the driven path or the waypoints. Saving again here picks up
+        # ugv_path.npy / ugv_waypoints.npy written by UGVAgent.
+        self._save_map(waypoints=ugv_result.get("waypoints_world") if
+                       isinstance(ugv_result, dict) else None)
 
         return {
             "command":    user_text,
@@ -625,6 +753,37 @@ class OrchestratorAgent:
             "ugv_result": ugv_result,
             "detections": self._det.summary(),
         }
+
+    # ── Map save ─────────────────────────────────────────────────────────────
+
+    def _save_map(self, waypoints: Optional[list] = None):
+        """
+        Save occupancy grid + detections to map_data.npz.
+
+        Called twice per mission: once after the UAV scan (no UGV path yet),
+        and again after the UGV has driven, which is when ugv_path.npy and
+        ugv_waypoints.npy exist and the driven path can be included.
+
+        waypoints: planned waypoints in WORLD frame, drawn on the map plot.
+        """
+        if not _visualizer_available:
+            print("[ORCH] visualizer not available — skipping map save")
+            return
+
+        occ_grid   = self._det.occupancy_grid
+        ugv_pos    = self._det.ugv
+        target_pos = self._det.target
+
+        state = _SharedState()
+        state.set("occupancy_grid",  occ_grid)
+        state.set("ugv_detected",    ugv_pos)
+        state.set("target_detected", target_pos)
+        if waypoints:
+            state.set("safe_waypoints", waypoints)
+            print(f"[ORCH] Saving map with {len(waypoints)} UGV waypoints")
+
+        broadcaster = _StateBroadcaster()
+        broadcaster.save_map(state)
 
     # ── Interactive CLI ───────────────────────────────────────────────────────
 

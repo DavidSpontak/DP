@@ -1,338 +1,421 @@
 """
-DroneAgent
-==========
-Mission planner that sits above the DroneInterface bridge.
+DroneAgent  (UAVAgent/agent.py)
+================================
+Mission executor that sits above the DroneInterface bridge.
 
-Current implementation: rule-based mission execution
-Future implementation: LLM-powered autonomous planning
+Receives task commands from OrchestratorAgent over WebSocket and translates
+them into DroneInterface calls.
 
-The agent receives high-level task commands from orchestrator.py
-and translates them into DroneInterface calls.
+Architecture
+------------
+  orchestrator_agent.py  →  [WebSocket :8780]  →  agent.py (this file)
+  agent.py               →  [DroneInterface]   →  SimBridge / RealBridge
+  bridge                 →  [WebSocket/SDK]    →  mini3pro.py / DJI SDK
 
-Architecture:
-  orchestrator.py → [WebSocket: task commands] → agent.py
-  agent.py        → [DroneInterface]            → SimBridge / RealBridge
-  bridge          → [WebSocket/SDK]             → mini3pro.py / DJI SDK
+Task protocol (what orchestrator sends)
+---------------------------------------
+  {"type": "scan",    "area_x": 5.0, "area_y": 4.0,
+                      "altitude": 2.0, "strip_width": 1.5}
+      → generates lawnmower mission, executes it, returns {"success": bool}
 
-Future LLM integration:
-  orchestrator sends: {"task": "map area", "bounds": [[0,0],[4,3]]}
-  agent uses LLM to generate optimal mission plan
-  agent executes plan via DroneInterface
-  agent reports results back to orchestrator
+  {"type": "goto",    "x": 1.0, "y": 2.0}
+      → single waypoint, returns {"success": bool, "position": [...]}
+
+  {"type": "takeoff", "altitude": 2.0}
+      → arm + takeoff, returns {"success": bool}
+
+  {"type": "land"}
+      → land now, returns {"success": bool}
+
+  {"type": "mission", "items": [...]}
+      → pre-built item list (for direct testing), returns {"success": bool}
+
+Future
+------
+  LLM-powered planning: agent uses qwen2.5:3b to generate optimal mission plan
+  from high-level objectives (deferred).
 """
 
+from __future__ import annotations
+
+import asyncio
 import json
 import math
-import time
+import sys
+import os
 import threading
-import asyncio
+import time
+
 import websockets
 
-import sys as _sys
-import os as _os
-_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+# ── path setup ────────────────────────────────────────────────────────────────
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
     from bridge.drone_interface import DroneInterface
 except ImportError:
-    from .bridge.drone_interface import DroneInterface
+    try:
+        from .bridge.drone_interface import DroneInterface
+    except ImportError:
+        DroneInterface = None  # type: ignore[assignment,misc]
 
 
-AGENT_PORT = 8780  # orchestrator connects here for task commands
+# ── Constants ─────────────────────────────────────────────────────────────────
+AGENT_PORT     = 8780     # orchestrator connects here
+READY_TIMEOUT  = 60.0     # seconds to wait for drone to reach idle/done state
+ITEM_LOG_LIMIT = 6        # max mission items to print individually
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# DroneAgent
+# ══════════════════════════════════════════════════════════════════════════════
 
 class DroneAgent:
     """
     Mission planner and executor.
-    Receives task commands, generates and executes missions.
+    Receives task commands via WebSocket, executes them through DroneInterface.
     """
 
-    def __init__(self, bridge: DroneInterface):
-        self._bridge           = bridge
-        self._running          = False
-        self._task_queue       = []
-        self._lock             = threading.Lock()
-        self._refined_markers  = set()  # tracks which markers have been refined
+    def __init__(self, bridge: "DroneInterface"):
+        self._bridge  = bridge
+        self._running = False
+        self._lock    = threading.Lock()
+
+    # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def start(self):
-        """Connect bridge and start task server."""
+        """Connect bridge and start WebSocket task server (blocking)."""
         if not self._bridge.connect():
-            raise RuntimeError("Bridge connection failed")
+            raise RuntimeError("[Agent] Bridge connection failed")
         self._running = True
-        threading.Thread(target=self._run_server, daemon=True).start()
-        print("[Agent] Started — waiting for tasks")
+        print(f"[Agent] Bridge connected — starting task server on :{AGENT_PORT}")
+        asyncio.run(self._start_server())
 
     def stop(self):
         self._running = False
         self._bridge.disconnect()
+        print("[Agent] Stopped")
 
-    # ── Task server ───────────────────────────────────────────────────────────
-
-    def _poll_aruco(self):
-        """Poll mapper telemetry for ArUco detections and update bridge."""
-        import websocket as _ws
-        import json as _json
-        MAPPER_TEL_URI = "ws://127.0.0.1:8771"
-        while self._running:
-            try:
-                ws = _ws.WebSocket()
-                ws.connect(MAPPER_TEL_URI)
-                ws.settimeout(2.0)
-                while self._running:
-                    try:
-                        data = _json.loads(ws.recv())
-                        ugv = data.get("ugv_detected")
-                        tgt = data.get("target_detected")
-                        if ugv or tgt:
-                            self._bridge.update_aruco(ugv=ugv, target=tgt)
-                    except Exception:
-                        break
-            except Exception:
-                import time as _t
-                _t.sleep(3.0)
-
-    def _run_server(self):
-        """Run WebSocket server for orchestrator task commands."""
-        asyncio.run(self._start_server())
+    # ── WebSocket server ──────────────────────────────────────────────────────
 
     async def _start_server(self):
         async with websockets.serve(
-            self._handle_task, "0.0.0.0", AGENT_PORT
+            self._handle_connection, "0.0.0.0", AGENT_PORT
         ):
-            print(f"[Agent] Task server on ws://0.0.0.0:{AGENT_PORT}")
-            await asyncio.Future()
+            print(f"[Agent] Task server ready  ws://0.0.0.0:{AGENT_PORT}")
+            await asyncio.Future()   # run forever
 
-    async def _handle_task(self, ws):
-        print(f"[Agent] Orchestrator connected: {ws.remote_address}")
+    async def _handle_connection(self, ws):
+        addr = getattr(ws, "remote_address", "?")
+        print(f"[Agent] Orchestrator connected: {addr}")
         try:
             async for raw in ws:
                 task = json.loads(raw)
-                print(f"[Agent] Received task: {task.get("type")}")
-                # Run in executor to avoid blocking async event loop
+                ttype = task.get("type", "?")
+                print(f"[Agent] Task received: {ttype}")
                 loop   = asyncio.get_event_loop()
-                result = await loop.run_in_executor(None, self._execute_task, task)
+                result = await loop.run_in_executor(
+                    None, self._execute_task, task
+                )
                 await ws.send(json.dumps(result))
+                print(f"[Agent] Task complete ({ttype}): {result}")
         except websockets.exceptions.ConnectionClosed:
-            print("[Agent] Orchestrator disconnected")
+            print(f"[Agent] Orchestrator disconnected: {addr}")
 
-    # ── Task execution ────────────────────────────────────────────────────────
+    # ── Task dispatch ─────────────────────────────────────────────────────────
 
     def _execute_task(self, task: dict) -> dict:
         """
-        Execute a task command from orchestrator.
+        Route incoming task to the correct handler.
 
-        Current task types:
-          {"type": "mission", "items": [...]}  — pre-built mission list
-          {"type": "scan",    "bounds": [...]} — scan area (rule-based)
-          {"type": "goto",    "x": x, "y": y} — single waypoint
-          {"type": "land"}                      — land now
-
-        Future task types (LLM-generated):
-          {"type": "explore", "objective": "find all obstacles > 0.3m"}
-          {"type": "verify",  "clusters": [...]}
-          {"type": "follow",  "target_id": 1}
+        Supported types:
+          scan     — lawnmower area scan (most common, sent by orchestrator)
+          goto     — single absolute waypoint
+          takeoff  — arm + takeoff to altitude
+          land     — land immediately
+          mission  — pre-built item list (testing / direct use)
         """
-        task_type = task.get("type")
-        print(f"[Agent] Executing task: {task_type}")
+        ttype = task.get("type")
 
-        if task_type == "mission":
-            return self._execute_mission(task.get("items", []))
+        if ttype == "scan":
+            return self._task_scan(task)
 
-        elif task_type == "scan":
-            area_x     = task.get("area_x", 5.0)
-            area_y     = task.get("area_y", 4.0)
-            altitude   = task.get("altitude", 2.0)
-            strip_width = task.get("strip_width", 1.5)
-            return self._execute_scan(area_x, area_y, altitude, strip_width)
-
-        elif task_type == "goto":
-            x, y = task.get("x", 0.0), task.get("y", 0.0)
+        elif ttype == "goto":
+            x, y    = float(task.get("x", 0.0)), float(task.get("y", 0.0))
             success = self._bridge.goto(x, y)
-            return {"success": success, "position": self._bridge.get_position()}
+            pos     = self._safe_position()
+            return {"success": success, "position": pos}
 
-        elif task_type == "land":
-            success = self._bridge.land()
-            return {"success": success}
-
-        elif task_type == "takeoff":
-            alt = task.get("altitude", 2.0)
+        elif ttype == "takeoff":
+            alt     = float(task.get("altitude", 2.0))
             success = self._bridge.takeoff(alt)
             return {"success": success}
 
-        else:
-            return {"error": f"Unknown task type: {task_type}"}
+        elif ttype == "land":
+            success = self._bridge.land()
+            return {"success": success}
 
-    def _execute_mission(self, items: list) -> dict:
-        """Execute a pre-built mission list item by item via DroneInterface."""
+        elif ttype == "mission":
+            items   = task.get("items", [])
+            success = self._execute_items(items)
+            return {"success": success}
+
+        else:
+            msg = f"Unknown task type: {ttype!r}"
+            print(f"[Agent] {msg}")
+            return {"success": False, "error": msg}
+
+    # ── scan ─────────────────────────────────────────────────────────────────
+
+    def _task_scan(self, task: dict) -> dict:
+        """
+        Generate and execute a lawnmower scan.
+
+        Parameters come directly from OrchestratorAgent:
+          area_x, area_y   — scan dimensions in metres
+          altitude         — flight altitude in metres
+          strip_width      — spacing between parallel strips in metres
+          already_flying   — if True, skip takeoff at start (drone already airborne)
+          keep_flying      — if True, skip land at end (more bands will follow)
+        """
+        area_x        = float(task.get("area_x",      5.0))
+        area_y        = float(task.get("area_y",      4.0))
+        altitude      = float(task.get("altitude",    2.0))
+        strip_width   = float(task.get("strip_width", 1.5))
+        already_flying = bool(task.get("already_flying", False))
+        keep_flying    = bool(task.get("keep_flying",   False))
+        start_left     = bool(task.get("start_left",    False))
+        print(f"[Agent] Task keys: already_flying={already_flying} keep_flying={keep_flying} start_left={start_left}")
+
+        num_strips = max(1, math.ceil(area_y / strip_width))
+        # After num_strips one-way passes, the drone ends on the opposite side
+        # if num_strips is odd (started right → ends left, and vice versa)
+        ends_left = (not start_left) if (num_strips % 2 == 1) else start_left
+
+        print(f"[Agent] Scan: {area_x}×{area_y} m  alt={altitude} m  "
+              f"strip={strip_width} m  dir={'←' if start_left else '→'}"
+              + ("  [mid-band, no takeoff]" if already_flying else "")
+              + ("  [keep airborne]"         if keep_flying    else ""))
+
+        items = self._build_scan_items(
+            area_x, area_y, altitude, strip_width,
+            skip_takeoff=already_flying,
+            skip_land=keep_flying,
+            task=task,
+        )
+
+        print(f"[Agent] Generated {len(items)} mission items")
+        if len(items) <= ITEM_LOG_LIMIT:
+            for it in items:
+                print(f"  {it}")
+
         success = self._execute_items(items)
-        return {"success": success}
+        return {"success": success, "mission_items": len(items), "ends_left": ends_left}
 
-    def _execute_items(self, items: list) -> bool:
-        """Execute mission items one by one via DroneInterface."""
-        print(f"[Agent] Executing {len(items)} mission items...")
-
-        # Wait for drone to be in idle state before starting
-        print("[Agent] Waiting for drone ready...")
-        deadline = time.time() + 60.0
-        while time.time() < deadline:
-            state = self._bridge.get_state().state
-            if state in ("idle", "done"):
-                break
-            time.sleep(0.5)
-        else:
-            print("[Agent] Timeout waiting for drone ready")
-            return False
-        print("[Agent] Drone ready — starting mission")
-
-        for item in items:
-            itype = item.get("type")
-            print(f"[Agent] Executing item: {itype}")
-
-            if itype == "takeoff":
-                print(f"[Agent] Sending takeoff to bridge...")
-                result = self._bridge.takeoff(item.get("altitude", 2.0))
-                print(f"[Agent] takeoff result: {result}")
-                if not result:
-                    return False
-
-            elif itype == "land":
-                if not self._bridge.land():
-                    return False
-
-            elif itype == "goto_relative":
-                if not self._bridge.goto_relative(item["dx"], item["dy"]):
-                    return False
-                # Marker refinement disabled — ArUco best-reading approach is sufficient
-
-            elif itype == "goto":
-                if not self._bridge.goto(item["x"], item["y"]):
-                    return False
-
-            elif itype == "turn":
-                if not self._bridge.turn(item["heading"]):
-                    return False
-                # Print position after turn (= end of previous strip)
-                tel = self._bridge.get_telemetry()
-                pos = tel.get("position", [0, 0, 0])
-                print(f"[Agent] Strip end — actual=({pos[0]:.2f},{pos[1]:.2f})")
-
-            elif itype == "map_start":
-                self._bridge.set_mapping_active(True)
-
-            elif itype == "map_stop":
-                self._bridge.set_mapping_active(False)
-
-        return True
-
-    def _refine_markers(self):
-        """Fly over newly detected markers, actively center them, then return."""
-        import time as _time
-        import math as _math
-        tel = self._bridge.get_telemetry()
-        detections = tel.get("aruco_detections", {})
-        for key in ("ugv", "target"):
-            pos = detections.get(key)
-            if pos and key not in self._refined_markers:
-                cur_pos = tel.get("position", [0, 0, 0])
-                cur_heading = _math.degrees(tel.get("yaw", 0.0))
-
-                x, y = pos[0], pos[1]
-                print(f"[Agent] Refining {key} marker — flying to ({x:.2f}, {y:.2f})")
-                # Convert relative marker position to offset from current position
-                dx = x - cur_pos[0]
-                dy = y - cur_pos[1]
-                self._bridge.goto_relative(dx, dy)
-
-                # Active centering — move toward marker until centered
-                for _ in range(5):
-                    _time.sleep(1.0)
-                    new_tel = self._bridge.get_telemetry()
-                    new_det = new_tel.get("aruco_detections", {}).get(key)
-                    if new_det and len(new_det) >= 2:
-                        err_x = new_det[0] - new_tel["position"][0]
-                        err_y = new_det[1] - new_tel["position"][1]
-                        err = _math.sqrt(err_x**2 + err_y**2)
-                        if err < 0.05:
-                            print(f"[Agent] {key} marker centered (err={err:.3f}m)")
-                            break
-                        self._bridge.goto_relative(err_x, err_y)
-
-                self._refined_markers.add(key)
-                print(f"[Agent] {key} refined — returning to ({cur_pos[0]:.2f}, {cur_pos[1]:.2f})")
-                # Return to original position using relative move
-                ret_tel = self._bridge.get_telemetry()
-                ret_pos = ret_tel.get("position", [0, 0, 0])
-                self._bridge.goto_relative(cur_pos[0] - ret_pos[0],
-                                           cur_pos[1] - ret_pos[1])
-                self._bridge.turn(cur_heading)
-
-    def _execute_scan(self, area_x: float, area_y: float,
-                      altitude: float, strip_width: float) -> dict:
+    def _build_scan_items(self, area_x: float, area_y: float,
+                          altitude: float, strip_width: float,
+                          skip_takeoff: bool = False,
+                          skip_land:    bool = False,
+                          task:         dict = None) -> list[dict]:
         """
-        Generate and execute a lawnmower scan mission.
-        Uses relative moves — no absolute GPS needed.
-        area_x, area_y: scan area dimensions in meters from drone start position.
-        """
-        import math as _math
+        Build a lawnmower mission item list using relative moves.
 
-        items = [
-            {"type": "takeoff", "altitude": altitude},
-            {"type": "turn", "heading": 0.0},   # stabilize heading after takeoff
+        Pattern:
+          [takeoff] → heading:0 → map_start →
+          [strip N: turn heading, goto_relative dx] × num_strips →
+          map_stop → return to band-origin → [land]
+
+        skip_takeoff — omit takeoff (drone already airborne, mid-mission)
+        skip_land    — omit land at end (more bands follow)
+        """
+        items: list[dict] = []
+        if not skip_takeoff:
+            items.append({"type": "takeoff", "altitude": altitude})
+
+        # If this is a continuation band, step north into the new slice BEFORE scanning
+        if skip_takeoff and strip_width > 0:
+            items.append({"type": "turn",          "heading": 90.0})
+            items.append({"type": "goto_relative", "dx": 0.0, "dy": strip_width})
+
+        num_strips  = max(1, math.ceil(area_y / strip_width))
+        going_right = not bool(task.get("start_left", False))
+        first_heading = 0.0 if going_right else 180.0
+
+        items += [
+            {"type": "turn",     "heading": first_heading},   # turn directly to first strip direction
             {"type": "map_start"},
         ]
 
-        num_strips = int(area_y / strip_width) + 1
-        cur_dx = 0.0
-        cur_dy = 0.0
-
         for i in range(num_strips):
+            # Step north BEFORE each strip except the very first
+            # (first strip of a continuation band already stepped north above)
             if i > 0:
-                items.append({"type": "turn", "heading": 90.0})
+                items.append({"type": "turn",          "heading": 90.0})
                 items.append({"type": "goto_relative", "dx": 0.0, "dy": strip_width})
-                cur_dy += strip_width
-            strip_dx = area_x if i % 2 == 0 else -area_x
-            heading  = 0.0 if i % 2 == 0 else 180.0
-            items.append({"type": "turn", "heading": heading})
+
+            # One-way pass across area_x
+            strip_dx = area_x if going_right else -area_x
+            heading  = 0.0    if going_right else  180.0
+            items.append({"type": "turn",          "heading": heading})
             items.append({"type": "goto_relative", "dx": strip_dx, "dy": 0.0})
-            cur_dx += strip_dx
 
-        ret_heading = _math.degrees(_math.atan2(-cur_dy, -cur_dx)) if (cur_dx or cur_dy) else 180.0
-        items += [
-            {"type": "map_stop"},
-            {"type": "turn", "heading": ret_heading},
-            {"type": "goto_relative", "dx": -cur_dx, "dy": -cur_dy},
-            {"type": "turn", "heading": 0.0},  # final position report
-        ]
+            going_right = not going_right
 
-        print(f"[Agent] Generated scan mission: {len(items)} items")
-        for cmd in items:
-            print(f"  {cmd}")
-        success = self._execute_items(items)
-        return {"success": success, "mission_items": len(items)}
+        items.append({"type": "map_stop"})
+
+        if skip_land:
+            # More bands follow — stay at current position, just face forward
+            items.append({"type": "turn", "heading": 0.0})
+        else:
+            # Last band (or single scan) — land in place
+            items.append({"type": "land"})
+
+        return items
+
+    # ── mission item executor ─────────────────────────────────────────────────
+
+    def _execute_items(self, items: list[dict]) -> bool:
+        """
+        Execute a mission item list one-by-one via DroneInterface.
+
+        Waits for the drone to be idle before starting; returns False on any
+        failure or timeout.
+        """
+        if not self._wait_for_ready():
+            return False
+
+        print(f"[Agent] Executing {len(items)} items...")
+
+        for item in items:
+            itype = item.get("type")
+            ok    = self._execute_item(item)
+            if not ok:
+                print(f"[Agent] Item failed: {itype} — aborting mission")
+                return False
+
+        print("[Agent] Mission complete")
+        return True
+
+    def _execute_item(self, item: dict) -> bool:
+        """Execute one mission item. Returns True on success."""
+        itype = item.get("type")
+
+        if itype == "takeoff":
+            alt = float(item.get("altitude", 2.0))
+            print(f"[Agent] ↑ takeoff → {alt} m")
+            return bool(self._bridge.takeoff(alt))
+
+        elif itype == "land":
+            print("[Agent] ↓ land")
+            return bool(self._bridge.land())
+
+        elif itype == "goto":
+            x, y = float(item["x"]), float(item["y"])
+            print(f"[Agent] → goto ({x:.2f}, {y:.2f})")
+            return bool(self._bridge.goto(x, y))
+
+        elif itype == "goto_relative":
+            dx, dy = float(item["dx"]), float(item["dy"])
+            print(f"[Agent] → goto_relative Δ({dx:+.2f}, {dy:+.2f})")
+            ok = bool(self._bridge.goto_relative(dx, dy))
+            if ok:
+                pos = self._safe_position()
+                print(f"[Agent]   position now: {pos}")
+            return ok
+
+        elif itype == "turn":
+            hdg = float(item["heading"])
+            print(f"[Agent] ↻ turn → {hdg:.1f}°")
+            return bool(self._bridge.turn(hdg))
+
+        elif itype == "map_start":
+            print("[Agent] ▶ mapping ON")
+            self._safe_set_mapping(True)
+            return True
+
+        elif itype == "map_stop":
+            print("[Agent] ■ mapping OFF")
+            self._safe_set_mapping(False)
+            return True
+
+        else:
+            print(f"[Agent] Unknown item type: {itype!r} — skipping")
+            return True   # unknown items are non-fatal
+
+    # ── helpers ───────────────────────────────────────────────────────────────
+
+    def _wait_for_ready(self) -> bool:
+        """Block until drone reports idle/done, or timeout."""
+        print("[Agent] Waiting for drone ready...")
+        deadline = time.time() + READY_TIMEOUT
+        while time.time() < deadline:
+            try:
+                state = self._bridge.get_state().state
+            except Exception:
+                state = "unknown"
+            if state in ("idle", "done"):
+                print("[Agent] Drone ready")
+                return True
+            time.sleep(0.5)
+        print(f"[Agent] Timeout ({READY_TIMEOUT:.0f}s) waiting for drone ready")
+        return False
+
+    def _safe_position(self) -> list:
+        """Return current position as [x, y, z], or [0, 0, 0] on error."""
+        try:
+            pos = self._bridge.get_position()
+            return list(pos) if pos else [0.0, 0.0, 0.0]
+        except Exception:
+            return [0.0, 0.0, 0.0]
+
+    def _safe_set_mapping(self, active: bool):
+        """Call set_mapping_active if bridge supports it; silently skip otherwise."""
+        try:
+            self._bridge.set_mapping_active(active)
+        except AttributeError:
+            pass   # bridge doesn't support mapping control — that's fine
 
 
-# ── Factory ───────────────────────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════════════════════
+# Factory
+# ══════════════════════════════════════════════════════════════════════════════
 
 def get_agent(sim: bool = True) -> DroneAgent:
-    """Create agent with appropriate bridge."""
-    from bridge.real_bridge import get_bridge
+    """Create DroneAgent with the appropriate bridge (sim or real)."""
+    try:
+        from bridge.real_bridge import get_bridge
+    except ImportError:
+        try:
+            from .bridge.real_bridge import get_bridge
+        except ImportError:
+            raise ImportError(
+                "bridge.real_bridge not found — ensure UAVAgent/bridge/ is on sys.path"
+            )
     bridge = get_bridge(sim=sim)
     return DroneAgent(bridge)
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# Entry point
+# ══════════════════════════════════════════════════════════════════════════════
+
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="Drone Agent")
-    parser.add_argument("--real", action="store_true",
-                        help="Use real DJI SDK bridge instead of simulation")
+
+    parser = argparse.ArgumentParser(
+        description="UAVAgent — drone mission executor for OrchestratorAgent"
+    )
+    parser.add_argument(
+        "--real", action="store_true",
+        help="Use real DJI SDK bridge instead of simulation"
+    )
     args = parser.parse_args()
 
     agent = get_agent(sim=not args.real)
-    agent.start()
 
     try:
-        while True:
-            time.sleep(1.0)
+        agent.start()           # blocks (runs asyncio event loop)
     except KeyboardInterrupt:
-        print("[Agent] Shutting down...")
+        print("\n[Agent] Interrupted — shutting down")
+    finally:
         agent.stop()

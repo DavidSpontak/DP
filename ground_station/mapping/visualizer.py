@@ -418,6 +418,7 @@ def _load_map_data(map_path: str):
 
     # Fallback: load drone path from vio.py's direct save if npz path is empty
     if len(drone_path) == 0:
+        import os
         drone_path_file = os.path.join(os.path.dirname(map_path), "mapping/output/drone_path.npy")
         if os.path.exists(drone_path_file):
             drone_path = np.load(drone_path_file)
@@ -646,18 +647,28 @@ def replay_3d_matplotlib(map_path: str):
             grid_dict = npz["occupancy_grid"].item()
             ugv_det = npz["ugv_detected"].tolist() if "ugv_detected" in npz.files else None
             tgt_det = npz["target_detected"].tolist() if "target_detected" in npz.files else None
+            wps     = npz["ugv_waypoints"] if "ugv_waypoints" in npz.files else None
             if grid_dict:
                 _plot_occupancy_grid(grid_dict, drone_path, ugv_path,
                                      ugv_det if ugv_det and len(ugv_det) >= 2 else None,
-                                     tgt_det if tgt_det and len(tgt_det) >= 2 else None)
+                                     tgt_det if tgt_det and len(tgt_det) >= 2 else None,
+                                     ugv_waypoints=wps)
     except Exception as e:
         print(f"[VIZ] Could not load occupancy grid: {e}")
 
 
 def _plot_occupancy_grid(grid_dict: dict, drone_path: np.ndarray,
                           ugv_path: np.ndarray,
-                          ugv_detected=None, target_detected=None):
-    """Plot hybrid map: 2D free space grid + 3D obstacle point cloud."""
+                          ugv_detected=None, target_detected=None,
+                          ugv_waypoints=None):
+    """
+    Plot hybrid map: 2D free space grid + 3D obstacle point cloud.
+
+    ugv_waypoints: (M, 2) planned RRT* waypoints in world frame, drawn as
+    numbered yellow stars joined by a dashed line — the planned route, as
+    opposed to ugv_path which is where the UGV actually went. Comparing the
+    two is how you see whether the UGV followed the plan or veered off.
+    """
     import matplotlib.pyplot as plt
     import math
 
@@ -685,9 +696,59 @@ def _plot_occupancy_grid(grid_dict: dict, drone_path: np.ndarray,
     if len(drone_path) > 1:
         ax.plot(drone_path[:,0], drone_path[:,1],
                 color="orange", linewidth=1.5, label="Drone path (GPS)", zorder=3)
+
+    # ── Planned waypoints (RRT*) — dashed yellow route with numbered stars ───
+    # Drawn before the driven path so the actual trajectory sits on top.
+    if ugv_waypoints is not None and len(ugv_waypoints) > 0:
+        wps = np.array(ugv_waypoints, dtype=float)
+        # Start the planned route at the UGV's detected position so the first
+        # leg is visible — waypoints alone omit where the UGV set off from.
+        if ugv_detected is not None and len(ugv_detected) >= 2:
+            route = np.vstack([[ugv_detected[0], ugv_detected[1]], wps[:, :2]])
+        else:
+            route = wps[:, :2]
+        ax.plot(route[:, 0], route[:, 1],
+                color="#FFC107", linewidth=2.0, linestyle="--",
+                alpha=0.9, zorder=5,
+                label=f"Planned route ({len(wps)} wp)")
+        ax.scatter(wps[:, 0], wps[:, 1],
+                   c="#FFC107", s=180, marker="*", zorder=7,
+                   edgecolors="black", linewidths=0.6)
+        for i, (wx, wy) in enumerate(wps[:, :2]):
+            ax.annotate(f"W{i+1} ({wx:.2f},{wy:.2f})", (wx, wy),
+                        textcoords="offset points", xytext=(10, -16),
+                        color="#FFC107", fontsize=7, fontweight="bold",
+                        zorder=9,
+                        bbox=dict(boxstyle="round,pad=0.25",
+                                  facecolor="#0d1117", edgecolor="#FFC107",
+                                  alpha=0.85, linewidth=0.5))
+
+    # ── Driven path — where the UGV actually went ────────────────────────────
     if len(ugv_path) > 1:
         ax.plot(ugv_path[:,0], ugv_path[:,1],
-                color="lime", linewidth=1.5, label="UGV path", zorder=3)
+                color="lime", linewidth=2.0, zorder=6,
+                label=f"UGV driven path ({len(ugv_path)} pts)")
+        # Mark where it started and where it ended up — if the UGV crashed
+        # into a wall, the end marker is sitting on the obstacle it hit.
+        ax.scatter(ugv_path[0,0], ugv_path[0,1],
+                   c="lime", s=90, marker="o", zorder=7,
+                   edgecolors="black", linewidths=0.6, label="UGV start")
+        ax.scatter(ugv_path[-1,0], ugv_path[-1,1],
+                   c="magenta", s=200, marker="X", zorder=8,
+                   edgecolors="white", linewidths=1.0,
+                   label=f"UGV end ({ugv_path[-1,0]:.2f},{ugv_path[-1,1]:.2f})")
+        ax.annotate(f"STOPPED HERE\n({ugv_path[-1,0]:.2f},{ugv_path[-1,1]:.2f})",
+                    (ugv_path[-1,0], ugv_path[-1,1]),
+                    textcoords="offset points", xytext=(12, 8),
+                    color="magenta", fontsize=7, fontweight="bold", zorder=9,
+                    bbox=dict(boxstyle="round,pad=0.25",
+                              facecolor="#0d1117", edgecolor="magenta",
+                              alpha=0.85, linewidth=0.5))
+    elif len(ugv_path) == 1:
+        ax.scatter(ugv_path[0,0], ugv_path[0,1],
+                   c="magenta", s=160, marker="X", zorder=8,
+                   edgecolors="black", linewidths=0.8,
+                   label="UGV (never moved)")
 
     # ArUco detected positions
     if ugv_detected is not None and len(ugv_detected) >= 2:
@@ -808,12 +869,21 @@ def main():
     tgt_det = npz["target_detected"].tolist() if "target_detected" in npz.files else None
     ugv_detected    = ugv_det if ugv_det and len(ugv_det) >= 2 else None
     target_detected = tgt_det if tgt_det and len(tgt_det) >= 2 else None
+    ugv_waypoints   = npz["ugv_waypoints"] if "ugv_waypoints" in npz.files else None
+
+    if ugv_waypoints is not None and len(ugv_waypoints):
+        print(f"[VIZ] UGV waypoints: {len(ugv_waypoints)} planned")
+        for i, w in enumerate(ugv_waypoints):
+            print(f"[VIZ]   W{i+1}: ({w[0]:.2f}, {w[1]:.2f})")
+    else:
+        print("[VIZ] No UGV waypoints in map file")
 
     if "occupancy_grid" in npz.files:
         grid_dict = npz["occupancy_grid"].item()
         if grid_dict:
             _plot_occupancy_grid(grid_dict, drone_path, ugv_path,
-                                 ugv_detected, target_detected)
+                                 ugv_detected, target_detected,
+                                 ugv_waypoints=ugv_waypoints)
         else:
             print("[VIZ] No occupancy grid in map file")
     else:
@@ -884,9 +954,23 @@ class StateBroadcaster:
         ugv_path_file = os.path.join(os.path.dirname(MAP_SAVE_PATH), "ugv_path.npy")
         if os.path.exists(ugv_path_file):
             ugv_path = np.load(ugv_path_file)
+            print(f"[VIZ] Loaded UGV path: {len(ugv_path)} pts from {ugv_path_file}")
         else:
             ugv_path = np.array(self._ugv_path_history or [])
+            print(f"[VIZ] No ugv_path.npy at {ugv_path_file} — "
+                  f"using broadcaster history ({len(ugv_path)} pts)")
         slam_path = np.array(self._slam_path_history or [])
+
+        # Planned UGV waypoints — from state if the orchestrator passed them,
+        # else from the file UGVAgent writes.
+        waypoints = state.get("safe_waypoints") or []
+        if not len(waypoints):
+            wp_file = os.path.join(os.path.dirname(MAP_SAVE_PATH), "ugv_waypoints.npy")
+            if os.path.exists(wp_file):
+                waypoints = np.load(wp_file)
+                print(f"[VIZ] Loaded {len(waypoints)} waypoints from {wp_file}")
+        waypoints = np.array(waypoints, dtype=float) if len(waypoints) \
+                    else np.zeros((0, 2))
 
         print(f"[VIZ] Saving map -> {MAP_SAVE_PATH}")
         np.savez(
@@ -894,6 +978,7 @@ class StateBroadcaster:
             map_points     = map_points,
             drone_path     = drone_path,
             ugv_path       = ugv_path,
+            ugv_waypoints  = waypoints,
             slam_path      = slam_path,
             occupancy_grid = occupancy_grid,
             ugv_detected   = np.array(state.get("ugv_detected") or []),
@@ -901,6 +986,8 @@ class StateBroadcaster:
         )
         print(f"[VIZ] Map saved: {len(map_points)} obstacle points, "
               f"{len(drone_path)} drone positions, "
+              f"{len(ugv_path)} UGV path pts, "
+              f"{len(waypoints)} waypoints, "
               f"grid={'yes' if occupancy_grid else 'no'}")
 
 if __name__ == "__main__":
