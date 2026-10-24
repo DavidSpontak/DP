@@ -418,7 +418,6 @@ def _load_map_data(map_path: str):
 
     # Fallback: load drone path from vio.py's direct save if npz path is empty
     if len(drone_path) == 0:
-        import os
         drone_path_file = os.path.join(os.path.dirname(map_path), "mapping/output/drone_path.npy")
         if os.path.exists(drone_path_file):
             drone_path = np.load(drone_path_file)

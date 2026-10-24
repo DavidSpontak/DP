@@ -12,6 +12,8 @@ import json
 import time
 import threading
 import base64
+import cv2
+import numpy as np
 import websocket
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -75,6 +77,7 @@ def run():
             ws.settimeout(2.0)
             print("[ArUco] Connected to camera stream")
 
+            frame_count = 0
             while True:
                 try:
                     raw    = ws.recv()
@@ -86,10 +89,27 @@ def run():
                     frame_bytes = base64.b64decode(packet["frame"])
                     width       = packet["width"]
                     height      = packet["height"]
+
+                    # Webots sends raw BGRA over localhost, where bandwidth is
+                    # free. The real bridge sends JPEG, because 400x240x4 at
+                    # 10 fps is ~30 Mbit/s over WiFi. Decode back to BGRA so
+                    # the detector sees the same thing either way.
+                    if packet.get("encoding") == "jpeg":
+                        buf = np.frombuffer(frame_bytes, dtype=np.uint8)
+                        bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                        if bgr is None:
+                            print("[ArUco] JPEG decode failed — skipping frame")
+                            continue
+                        frame_bytes = cv2.cvtColor(bgr, cv2.COLOR_BGR2BGRA).tobytes()
+                        height, width = bgr.shape[:2]
                     position    = packet["position"]
                     yaw         = packet["yaw"]
                     roll        = packet.get("roll", 0.0)
                     pitch       = packet.get("pitch", 0.0)
+
+                    frame_count += 1
+                    if frame_count % 50 == 0:
+                        print(f"[ArUco] Processed {frame_count} frames, pos=({position[0]:.2f},{position[1]:.2f})")
 
                     result = detector.process_frame(
                         frame_bytes, width, height, position, yaw, roll, pitch
@@ -105,7 +125,8 @@ def run():
                                     "ugv":    list(result["ugv"]) if result["ugv"] else None,
                                     "target": list(result["target"]) if result["target"] else None,
                                 }))
-                            except Exception:
+                            except Exception as e:
+                                print(f"[ArUco] Mapper send failed: {e} — reconnecting")
                                 mapper_ws = None
                                 connect_mapper()
 

@@ -1,0 +1,19 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.dejvid.uavbridge.app-mergeDebugResources-15:/values-uz/values-uz.xml",
+            "map": [
+                {
+                    "source": "C:\\Users\\dejws\\.gradle\\caches\\8.12\\transforms\\075f1d0a52dc99c1bf72bb9e09003edf\\transformed\\core-1.13.1\\res\\values-uz\\values-uz.xml",
+                    "from": {
+                        "startLines": "2,3,4,5,6,7,8,9",
+                        "startColumns": "4,4,4,4,4,4,4,4",
+                        "startOffsets": "55,157,259,360,460,568,672,791",
+                        "endColumns": "101,101,100,99,107,103,118,100",
+                        "endOffsets": "152,254,355,455,563,667,786,887"
+                    }
+                }
+            ]
+        }
+    ]
+}

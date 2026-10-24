@@ -1,0 +1,6 @@
+[
+    {
+        "merged": "com.dejvid.uavbridge.app-debug-17:/xml_accessory_filter.xml.flat",
+        "source": "com.dejvid.uavbridge.app-main-19:/xml/accessory_filter.xml"
+    }
+]

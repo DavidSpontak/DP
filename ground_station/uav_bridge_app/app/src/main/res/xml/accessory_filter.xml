@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Tells Android this app can handle the DJI remote controller when it is
+  plugged in over USB, so the system offers to launch us.
+
+  Matching on manufacturer alone is deliberately broad — the model string
+  differs between RC-N1, RC-N2 and the screen controllers. If the RC is
+  plugged in and nothing happens, check logcat for the accessory's reported
+  manufacturer/model and add a more specific entry here.
+-->
+<resources>
+    <usb-accessory manufacturer="DJI" />
+</resources>

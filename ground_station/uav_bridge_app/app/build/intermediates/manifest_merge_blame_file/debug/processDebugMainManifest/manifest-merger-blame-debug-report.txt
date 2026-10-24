@@ -1,0 +1,219 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="com.dejvid.uavbridge"
+4    android:versionCode="1"
+5    android:versionName="0.1" >
+6
+7    <uses-sdk
+8        android:minSdkVersion="24"
+9        android:targetSdkVersion="35" />
+10
+11    <!--
+12         Registration talks to DJI's servers; the bridge itself serves
+13         WebSockets on the local network. Both need INTERNET.
+14    -->
+15    <uses-permission android:name="android.permission.INTERNET" />
+15-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:6:5-67
+15-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:6:22-64
+16    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+16-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:7:5-79
+16-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:7:22-76
+17    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+17-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:8:5-76
+17-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:8:22-73
+18    <uses-permission android:name="android.permission.WAKE_LOCK" />
+18-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:9:5-68
+18-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:9:22-65
+19
+20    <!-- The aircraft is reached through the remote controller over USB. -->
+21    <uses-feature
+21-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:12:5-14:36
+22        android:name="android.hardware.usb.host"
+22-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:13:9-49
+23        android:required="false" />
+23-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:14:9-33
+24    <uses-feature
+24-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:15:5-17:36
+25        android:name="android.hardware.usb.accessory"
+25-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:16:9-54
+26        android:required="true" />
+26-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:17:9-33
+27
+28    <permission
+28-->[androidx.core:core:1.13.1] C:\Users\dejws\.gradle\caches\8.12\transforms\075f1d0a52dc99c1bf72bb9e09003edf\transformed\core-1.13.1\AndroidManifest.xml:22:5-24:47
+29        android:name="com.dejvid.uavbridge.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+29-->[androidx.core:core:1.13.1] C:\Users\dejws\.gradle\caches\8.12\transforms\075f1d0a52dc99c1bf72bb9e09003edf\transformed\core-1.13.1\AndroidManifest.xml:23:9-81
+30        android:protectionLevel="signature" />
+30-->[androidx.core:core:1.13.1] C:\Users\dejws\.gradle\caches\8.12\transforms\075f1d0a52dc99c1bf72bb9e09003edf\transformed\core-1.13.1\AndroidManifest.xml:24:9-44
+31
+32    <uses-permission android:name="com.dejvid.uavbridge.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+32-->[androidx.core:core:1.13.1] C:\Users\dejws\.gradle\caches\8.12\transforms\075f1d0a52dc99c1bf72bb9e09003edf\transformed\core-1.13.1\AndroidManifest.xml:26:5-97
+32-->[androidx.core:core:1.13.1] C:\Users\dejws\.gradle\caches\8.12\transforms\075f1d0a52dc99c1bf72bb9e09003edf\transformed\core-1.13.1\AndroidManifest.xml:26:22-94
+33    <uses-permission android:name="android.permission.BLUETOOTH" />
+33-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:10:5-68
+33-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:10:22-65
+34    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+34-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:11:5-74
+34-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:11:22-71
+35    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+35-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:12:5-81
+35-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:12:22-78
+36    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+36-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:13:5-79
+36-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:13:22-76
+37    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+37-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:14:5-81
+37-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:14:22-78
+38    <uses-permission
+38-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:15:5-17:38
+39        android:name="android.permission.READ_EXTERNAL_STORAGE"
+39-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:16:9-64
+40        android:maxSdkVersion="32" />
+40-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:17:9-35
+41    <uses-permission android:name="android.permission.READ_PHONE_STATE" /> <!-- 解码库需要用到OpenGL 3.0 -->
+41-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:18:5-75
+41-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:18:22-72
+42    <uses-feature
+42-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:23:5-25:35
+43        android:glEsVersion="0x00030000"
+43-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:24:9-41
+44        android:required="true" />
+44-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:25:9-32
+45
+46    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+46-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:27:5-84
+46-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:27:22-81
+47
+48    <application
+48-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:19:5-52:19
+49        android:name="com.dejvid.uavbridge.UavBridgeApplication"
+49-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:20:9-45
+50        android:allowBackup="false"
+50-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:21:9-36
+51        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+51-->[androidx.core:core:1.13.1] C:\Users\dejws\.gradle\caches\8.12\transforms\075f1d0a52dc99c1bf72bb9e09003edf\transformed\core-1.13.1\AndroidManifest.xml:28:18-86
+52        android:debuggable="true"
+53        android:extractNativeLibs="true"
+53-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:25:9-41
+54        android:label="UAV Bridge"
+54-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:22:9-35
+55        android:supportsRtl="true"
+55-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:23:9-35
+56        android:testOnly="true"
+57        android:theme="@android:style/Theme.Material.NoActionBar"
+57-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:24:9-66
+58        android:usesCleartextTraffic="false" >
+58-->[com.dji:dji-sdk-v5-aircraft:5.18.0] C:\Users\dejws\.gradle\caches\8.12\transforms\a7c177ee82efa3d91f6967a9b6863f3a\transformed\jetified-dji-sdk-v5-aircraft-5.18.0\AndroidManifest.xml:31:9-45
+59
+60        <!--
+61             Filled from AIRCRAFT_API_KEY in gradle.properties. Keep the real
+62             key in your user-level Gradle properties, not in the repo.
+63        -->
+64        <meta-data
+65            android:name="com.dji.sdk.API_KEY"
+65-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:30:13-47
+66            android:value="6cba2a5c16d65493ff31faf1" />
+66-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:31:13-39
+67
+68        <activity
+68-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:33:9-51:20
+69            android:name="com.dejvid.uavbridge.MainActivity"
+69-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:34:13-41
+70            android:exported="true"
+70-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:35:13-36
+71            android:launchMode="singleTop"
+71-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:36:13-43
+72            android:screenOrientation="fullSensor" >
+72-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:37:13-51
+73            <intent-filter>
+73-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:39:13-42:29
+74                <action android:name="android.intent.action.MAIN" />
+74-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:40:17-69
+74-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:40:25-66
+75
+76                <category android:name="android.intent.category.LAUNCHER" />
+76-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:41:17-77
+76-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:41:27-74
+77            </intent-filter>
+78
+79            <!-- Launch when the DJI controller is connected. -->
+80            <intent-filter>
+80-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:45:13-47:29
+81                <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" />
+81-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:46:17-93
+81-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:46:25-90
+82            </intent-filter>
+83
+84            <meta-data
+84-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:48:13-50:60
+85                android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"
+85-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:49:17-82
+86                android:resource="@xml/accessory_filter" />
+86-->C:\Users\dejws\Desktop\sim\ground_station\uav_bridge_app\app\src\main\AndroidManifest.xml:50:17-57
+87        </activity>
+88
+89        <service
+89-->[androidx.room:room-runtime:2.4.1] C:\Users\dejws\.gradle\caches\8.12\transforms\4f3b76f323c94f3c344b73a520922613\transformed\room-runtime-2.4.1\AndroidManifest.xml:25:9-28:40
+90            android:name="androidx.room.MultiInstanceInvalidationService"
+90-->[androidx.room:room-runtime:2.4.1] C:\Users\dejws\.gradle\caches\8.12\transforms\4f3b76f323c94f3c344b73a520922613\transformed\room-runtime-2.4.1\AndroidManifest.xml:26:13-74
+91            android:directBootAware="true"
+91-->[androidx.room:room-runtime:2.4.1] C:\Users\dejws\.gradle\caches\8.12\transforms\4f3b76f323c94f3c344b73a520922613\transformed\room-runtime-2.4.1\AndroidManifest.xml:27:13-43
+92            android:exported="false" />
+92-->[androidx.room:room-runtime:2.4.1] C:\Users\dejws\.gradle\caches\8.12\transforms\4f3b76f323c94f3c344b73a520922613\transformed\room-runtime-2.4.1\AndroidManifest.xml:28:13-37
+93
+94        <provider
+94-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:24:9-32:20
+95            android:name="androidx.startup.InitializationProvider"
+95-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:25:13-67
+96            android:authorities="com.dejvid.uavbridge.androidx-startup"
+96-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:26:13-68
+97            android:exported="false" >
+97-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:27:13-37
+98            <meta-data
+98-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:29:13-31:52
+99                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+99-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:30:17-85
+100                android:value="androidx.startup" />
+100-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:31:17-49
+101        </provider>
+102
+103        <receiver
+103-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:34:9-52:20
+104            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+104-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:35:13-76
+105            android:directBootAware="false"
+105-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:36:13-44
+106            android:enabled="true"
+106-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:37:13-35
+107            android:exported="true"
+107-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:38:13-36
+108            android:permission="android.permission.DUMP" >
+108-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:39:13-57
+109            <intent-filter>
+109-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:40:13-42:29
+110                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+110-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:41:17-91
+110-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:41:25-88
+111            </intent-filter>
+112            <intent-filter>
+112-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:43:13-45:29
+113                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+113-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:44:17-85
+113-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:44:25-82
+114            </intent-filter>
+115            <intent-filter>
+115-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:46:13-48:29
+116                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+116-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:47:17-88
+116-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:47:25-85
+117            </intent-filter>
+118            <intent-filter>
+118-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:49:13-51:29
+119                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+119-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:50:17-95
+119-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\dejws\.gradle\caches\8.12\transforms\74381746d67a95089910685b96983a6c\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:50:25-92
+120            </intent-filter>
+121        </receiver>
+122    </application>
+123
+124</manifest>

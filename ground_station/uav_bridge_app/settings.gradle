@@ -1,0 +1,21 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        // DJI publishes MSDK to Maven Central; keeping repo1 explicit matches
+        // what the official sample does and avoids mirror surprises.
+        maven { url 'https://repo1.maven.org/maven2' }
+    }
+}
+
+rootProject.name = "uav_bridge_app"
+include ':app'

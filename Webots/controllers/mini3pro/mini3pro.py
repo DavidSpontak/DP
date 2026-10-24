@@ -5,20 +5,43 @@ Handles low-level drone control only:
   - Motor PID loops (altitude, position, attitude, yaw)
   - Sensor reading
   - Camera streaming
-  - Single command execution (one at a time from SimBridge/UAVAgent)
+  - Mission commands (one at a time from SimBridge/UAVAgent)
+  - Streaming velocity commands (from RealBridge, mirroring DJI virtual stick)
 
-Receives ONE command at a time via WebSocket:
+Two command styles share the socket.
+
+MISSION commands are one-at-a-time and blocking. SimBridge sends one, waits
+for state "done", sends the next:
   {"type": "takeoff", "altitude": 1.5}
   {"type": "goto",    "x": 2.0, "y": 1.5}
   {"type": "turn",    "heading": 90.0}
   {"type": "land"}
-  {"type": "map_start"}
-  {"type": "map_stop"}
+  {"type": "map_start"} / {"type": "map_stop"}
+
+STREAMING commands are continuous and non-blocking, and exist so RealBridge
+can drive this simulation exactly as it drives the real aircraft through the
+Android bridge — same closed loop, same code path, real physics underneath:
+  {"type": "move", "vx": 0.5, "vy": 0.0, "vz": 0.0, "yaw_rate": 0.0}
+  {"type": "stop"}
+  {"type": "ping"} / {"type": "enable_vs"} / {"type": "disable_vs"}
+
+Velocities are world-frame m/s; yaw_rate is deg/s, positive clockwise.
+Like DJI's virtual stick, `move` has a watchdog: stop sending and the drone
+reverts to holding position rather than coasting on the last command.
+
+Every command receives a JSON reply, matching the Android bridge's protocol.
 
 Reports state via telemetry:
-  {"state": "idle"}    — ready for next command
-  {"state": "flying"}  — executing command
-  {"state": "done"}    — command complete, ready for next
+  {"state": "idle"}      — ready for next mission command
+  {"state": "flying"}    — executing a mission command
+  {"state": "done"}      — mission command complete
+  {"state": "velocity"}  — under streaming velocity control
+
+Position estimation is GPS-only. The accelerometer-based velocity prediction
+that used to be fused in here has been removed: it had no counterpart on the
+real aircraft, where position comes from external localisation (ultrasonic
+beacons) and velocity comes from MSDK. The inertial unit is still used for
+attitude, which MSDK does provide.
 """
 
 import math
@@ -73,8 +96,10 @@ YAW_SETTLED_STEPS = 80
 GRAVITY           = 9.81
 
 # ── Velocity estimator ────────────────────────────────────────────────────────
-ACCEL_W = 0.7
-GPS_W   = 0.3
+# GPS-only. Webots GPS is exact, so differentiating it gives exact velocity;
+# the smoothing below only guards against single-frame jitter if GPS noise is
+# ever enabled in the world file.
+VEL_SMOOTH = 0.2        # 0 = raw differentiation, ->1 = heavier smoothing
 
 # ── Position controller ───────────────────────────────────────────────────────
 POS_KP      = 1.5
@@ -82,6 +107,20 @@ POS_KI      = 0.04
 POS_MAX_VEL = 0.6
 VEL_KP      = 0.15
 MAX_TILT    = 0.20
+
+# ── Streaming velocity control (RealBridge / virtual stick equivalent) ────────
+VEL_CMD_MAX      = 1.0   # m/s horizontal cap, matches RealBridge MAX_SPEED
+VEL_CMD_MAX_Z    = 0.5   # m/s vertical cap,  matches RealBridge MAX_CLIMB
+VEL_CMD_TIMEOUT  = 0.5   # s without a move command -> hover (DJI does this too)
+# Velocity commands advance a position setpoint rather than being tracked
+# directly. That matters: a zero command must mean "hold station", not merely
+# "damp velocity to zero" — with no position reference, drift is never
+# corrected and the aircraft wanders. DJI's virtual stick holds position via
+# the flight controller's own loop, so this models what the real aircraft does.
+VEL_LEAD_MAX     = 0.4   # m — how far the setpoint may run ahead of the drone
+ALT_LEAD_MAX     = 0.2   # m — same, vertically. Without this the altitude
+                         # target races away from a climbing aircraft and you
+                         # get overshoot followed by oscillation.
 
 # ── Settled detection ─────────────────────────────────────────────────────────
 SETTLED_ALT_TOL = 0.05
@@ -107,6 +146,13 @@ _current_command  = {"type": "idle"}
 _current_telemetry = {"state": "idle", "position": [0,0,0], "altitude": 0,
                       "yaw": 0, "obstacles": {}}
 
+# Streaming velocity setpoint. Deliberately separate from _current_command:
+# move commands arrive continuously at ~10 Hz and must never queue behind, or
+# be consumed by, the one-at-a-time mission dispatch.
+_velocity_command = {"vx": 0.0, "vy": 0.0, "vz": 0.0, "yaw_rate": 0.0,
+                     "stamp": 0.0, "seq": 0}
+_vs_enabled = False
+
 
 def get_command():
     with _lock:
@@ -115,6 +161,26 @@ def get_command():
             print(f"[CTRL] Command received: {cmd.get('type')}")
             _current_command["type"] = "idle"
         return cmd
+
+
+def set_velocity_command(vx, vy, vz, yaw_rate):
+    with _lock:
+        _velocity_command.update(
+            vx=vx, vy=vy, vz=vz, yaw_rate=yaw_rate,
+            stamp=_now(), seq=_velocity_command["seq"] + 1,
+        )
+
+
+def get_velocity_command():
+    with _lock:
+        return dict(_velocity_command)
+
+
+def _now():
+    """Wall-clock seconds. Used only for the move watchdog, which compares
+    against the same clock in the websocket thread."""
+    import time as _t
+    return _t.monotonic()
 
 
 def set_telemetry(t: dict):
@@ -130,18 +196,63 @@ def get_telemetry():
 # ── WebSocket servers ─────────────────────────────────────────────────────────
 
 async def cmd_handler(websocket):
-    global _current_command
+    global _current_command, _vs_enabled
     print("[Webots] Command channel connected")
     try:
         async for message in websocket:
+            reply = {"ok": True}
             try:
-                cmd = json.loads(message)
-                with _lock:
-                    _current_command = cmd
+                cmd   = json.loads(message)
+                itype = cmd.get("type")
+
+                if itype == "move":
+                    # Streaming — bypasses the mission queue entirely.
+                    set_velocity_command(
+                        float(cmd.get("vx", 0.0)),
+                        float(cmd.get("vy", 0.0)),
+                        float(cmd.get("vz", 0.0)),
+                        float(cmd.get("yaw_rate", 0.0)),
+                    )
+
+                elif itype == "stop":
+                    set_velocity_command(0.0, 0.0, 0.0, 0.0)
+
+                elif itype == "ping":
+                    pass
+
+                elif itype == "enable_vs":
+                    # No real equivalent in sim; tracked so RealBridge's
+                    # takeoff sequence behaves identically either side.
+                    _vs_enabled = True
+
+                elif itype == "disable_vs":
+                    _vs_enabled = False
+                    set_velocity_command(0.0, 0.0, 0.0, 0.0)
+
+                elif itype == "telemetry":
+                    reply = get_telemetry()
+
+                else:
+                    # Mission command — one at a time, consumed by the
+                    # controller when it is ready for the next one.
+                    with _lock:
+                        _current_command = cmd
+
             except json.JSONDecodeError:
+                reply = {"ok": False, "error": "malformed json"}
+            except Exception as e:
+                reply = {"ok": False, "error": str(e)}
+
+            # Reply to every command, matching the Android bridge's protocol.
+            # SimBridge never reads these, which is harmless.
+            try:
+                await websocket.send(json.dumps(reply))
+            except Exception:
                 pass
     except Exception:
         print("[Webots] Command channel disconnected")
+        # Ground station gone — do not keep flying on its last instruction.
+        set_velocity_command(0.0, 0.0, 0.0, 0.0)
 
 
 async def telemetry_handler(websocket):
@@ -190,7 +301,6 @@ def main():
     imu             = robot.getDevice("inertial unit"); imu.enable(timestep)
     gps             = robot.getDevice("gps");           gps.enable(timestep)
     gyro            = robot.getDevice("gyro");          gyro.enable(timestep)
-    accelerometer   = robot.getDevice("accelerometer"); accelerometer.enable(timestep)
     camera_roll_motor  = robot.getDevice("camera roll")
     camera_pitch_motor = robot.getDevice("camera pitch")
     sensor_forward  = robot.getDevice("forward distance sensor");  sensor_forward.enable(timestep)
@@ -247,7 +357,8 @@ def main():
     prev_altitude    = 0.07
     vx_est = vy_est = 0.0
     prev_x = prev_y = None
-    imu_x  = imu_y  = 0.0
+    rel_x  = rel_y  = 0.0
+    rel_z  = 0.0
     pos_history      = []
     spawn_zeroed     = False  # True after first goto_relative resets spawn
     hover_x = hover_y = None
@@ -257,6 +368,9 @@ def main():
     yaw_settled_ctr  = 0
     target_yaw       = 0.0
     active_cmd       = {}   # currently executing command
+    vel_mode         = False  # under streaming velocity control
+    vel_hold_x = vel_hold_y = 0.0   # position setpoint while in velocity mode
+    prev_vel_mode    = False
 
     # ── Main loop ─────────────────────────────────────────────────────────────
     while robot.step(timestep) != -1:
@@ -272,7 +386,6 @@ def main():
         gyro_vals        = gyro.getValues()
         roll_velocity    = gyro_vals[0]
         pitch_velocity   = gyro_vals[1]
-        accel_body       = accelerometer.getValues()
         dist_forward     = sensor_forward.getValue()
         dist_backward    = sensor_backward.getValue()
         dist_downward    = sensor_downward.getValue()
@@ -280,26 +393,20 @@ def main():
         set_downward_distance(dist_downward)
         set_tof_array(tof.get_distances_flat())
         if int(time_now * 60) != int((time_now - timestep/1000.0) * 60):
-            update_camera_frame(camera, [imu_x, imu_y, altitude], yaw, time_now, roll, pitch)
+            update_camera_frame(camera, [rel_x, rel_y, altitude], yaw, time_now, roll, pitch)
 
         airborne = altitude > 0.15
 
-        # ── Velocity estimator ────────────────────────────────────────────────
-        gx_body  = -GRAVITY * math.sin(pitch)
-        gy_body  =  GRAVITY * math.sin(roll) * math.cos(pitch)
-        ax_body  = accel_body[0] - gx_body
-        ay_body  = accel_body[1] - gy_body
-        ax_world =  math.cos(yaw) * ax_body - math.sin(yaw) * ay_body
-        ay_world =  math.sin(yaw) * ax_body + math.cos(yaw) * ay_body
-
-        # GPS-corrected velocity for flight controller
-        vx_pred = vx_est + ax_world * dt
-        vy_pred = vy_est + ay_world * dt
-        if prev_x is not None:
-            vx_est = ACCEL_W * vx_pred + GPS_W * (position[0] - prev_x) / dt
-            vy_est = ACCEL_W * vy_pred + GPS_W * (position[1] - prev_y) / dt
-        else:
-            vx_est, vy_est = vx_pred, vy_pred
+        # ── Velocity estimator — GPS only ─────────────────────────────────────
+        # Differentiate position. No accelerometer fusion: on the real
+        # aircraft velocity comes from MSDK, not from integrating our own
+        # IMU, so predicting it here would only model something that will
+        # not exist.
+        if prev_x is not None and dt > 0.0:
+            vx_raw = (position[0] - prev_x) / dt
+            vy_raw = (position[1] - prev_y) / dt
+            vx_est = VEL_SMOOTH * vx_est + (1.0 - VEL_SMOOTH) * vx_raw
+            vy_est = VEL_SMOOTH * vy_est + (1.0 - VEL_SMOOTH) * vy_raw
         prev_x, prev_y = position[0], position[1]
 
         # Rolling position average (last 20 frames = ~0.4s at 50Hz)
@@ -307,10 +414,60 @@ def main():
         if len(pos_history) > 20:
             pos_history.pop(0)
 
-        # Relative position — GPS minus spawn (zero drift, simulates real relative frame)
-        imu_x = position[0] - spawn_x
-        imu_y = position[1] - spawn_y
-        imu_z = altitude
+        # Position relative to spawn. Named for what it is: GPS minus the
+        # origin we started from, standing in for whatever external
+        # localisation provides on the real aircraft.
+        rel_x = position[0] - spawn_x
+        rel_y = position[1] - spawn_y
+        rel_z = altitude
+
+        # ── Streaming velocity setpoint ───────────────────────────────────────
+        # Read every frame, independent of the mission state machine. Active
+        # only while commands are fresh — the same watchdog DJI's virtual
+        # stick applies, so a dropped connection hovers instead of coasting.
+        vcmd      = get_velocity_command()
+        vel_fresh = (_now() - vcmd["stamp"]) < VEL_CMD_TIMEOUT and vcmd["seq"] > 0
+        vel_mode  = vel_fresh and armed and airborne
+
+        if vel_mode and not prev_vel_mode:
+            # Entering velocity control. Anchor the setpoint to where we are
+            # now, so a zero command holds this spot rather than drifting.
+            goto_x  = goto_y  = None
+            pos_i_x = pos_i_y = 0.0
+            vel_hold_x, vel_hold_y = position[0], position[1]
+            target_yaw = yaw
+            print("[CTRL] Velocity control engaged")
+        elif prev_vel_mode and not vel_mode:
+            # Leaving it — hold wherever we ended up.
+            hover_x, hover_y = position[0], position[1]
+            print("[CTRL] Velocity control released — holding position")
+        prev_vel_mode = vel_mode
+
+        if vel_mode:
+            # Advance the position setpoint by the commanded velocity. Zero
+            # command therefore means "stay here", which is what a released
+            # stick does on the real aircraft.
+            vel_hold_x += clamp(vcmd["vx"], -VEL_CMD_MAX, VEL_CMD_MAX) * dt
+            vel_hold_y += clamp(vcmd["vy"], -VEL_CMD_MAX, VEL_CMD_MAX) * dt
+            # Don't let the setpoint run away from the aircraft when it can't
+            # keep up — otherwise the error grows without bound and the
+            # response turns into a lurch.
+            vel_hold_x = clamp(vel_hold_x, position[0] - VEL_LEAD_MAX,
+                                           position[0] + VEL_LEAD_MAX)
+            vel_hold_y = clamp(vel_hold_y, position[1] - VEL_LEAD_MAX,
+                                           position[1] + VEL_LEAD_MAX)
+
+            target_altitude += clamp(vcmd["vz"], -VEL_CMD_MAX_Z, VEL_CMD_MAX_Z) * dt
+            # Lead-clamp exactly as the horizontal setpoint is clamped. The
+            # ground station closes its own altitude loop, so while it is
+            # climbing it keeps commanding a positive vz — without this the
+            # target outruns the aircraft and overshoots badly.
+            target_altitude = clamp(target_altitude,
+                                    altitude - ALT_LEAD_MAX,
+                                    altitude + ALT_LEAD_MAX)
+            target_altitude = clamp(target_altitude, 0.07, 10.0)
+            target_yaw += math.radians(vcmd["yaw_rate"]) * dt
+            target_yaw = math.atan2(math.sin(target_yaw), math.cos(target_yaw))
 
         # ── Receive single command ────────────────────────────────────────────
         if drone_state in ("idle", "done"):
@@ -438,7 +595,26 @@ def main():
         # ── Position + velocity cascade ───────────────────────────────────────
         pitch_disturbance = roll_disturbance = 0.0
 
-        if airborne and hover_x is not None and drone_state not in ("turning", "moving"):
+        if vel_mode:
+            # Same cascade the hover branch uses — position error to desired
+            # velocity, velocity error to tilt — but chasing a setpoint that
+            # the commanded velocity drags along. Reusing the tuned structure
+            # rather than inventing a second one keeps the behaviour
+            # predictable, and gives genuine position hold at zero command.
+            dx = vel_hold_x - position[0]
+            dy = vel_hold_y - position[1]
+            pos_i_x = clamp(pos_i_x + dx * dt, -1.5, 1.5)
+            pos_i_y = clamp(pos_i_y + dy * dt, -1.5, 1.5)
+            desired_vx = clamp(POS_KP * dx + POS_KI * pos_i_x, -VEL_CMD_MAX, VEL_CMD_MAX)
+            desired_vy = clamp(POS_KP * dy + POS_KI * pos_i_y, -VEL_CMD_MAX, VEL_CMD_MAX)
+            tilt_x = clamp(VEL_KP * (desired_vx - vx_est), -MAX_TILT, MAX_TILT)
+            tilt_y = clamp(VEL_KP * (desired_vy - vy_est), -MAX_TILT, MAX_TILT)
+            body_fwd =  math.cos(yaw) * tilt_x + math.sin(yaw) * tilt_y
+            body_rgt = -math.sin(yaw) * tilt_x + math.cos(yaw) * tilt_y
+            pitch_disturbance = -body_fwd
+            roll_disturbance  =  body_rgt
+
+        elif airborne and hover_x is not None and drone_state not in ("turning", "moving"):
             dx = hover_x - position[0]
             dy = hover_y - position[1]
             pos_i_x = clamp(pos_i_x + dx * dt, -1.5, 1.5)
@@ -501,7 +677,7 @@ def main():
         if airborne:
             yaw_rate  = gyro_vals[2]
             yaw_err   = math.atan2(math.sin(target_yaw - yaw), math.cos(target_yaw - yaw))
-            max_yaw   = 0.3 if drone_state == "turning" else 0.08
+            max_yaw   = 0.3 if (drone_state == "turning" or vel_mode) else 0.08
             yaw_input = clamp(K_YAW_P * yaw_err + K_YAW_D * yaw_rate, -max_yaw, max_yaw)
         else:
             yaw_input = 0.0
@@ -521,11 +697,25 @@ def main():
         # ── Telemetry ─────────────────────────────────────────────────────────
         map_active_val = map_active_state
 
+        # Shape deliberately matches the Android bridge's telemetry so
+        # RealBridge can parse either without branching. Fields that only
+        # make sense on the real aircraft (battery, registration) are
+        # reported with sane stand-ins.
         set_telemetry({
-            "position":     [imu_x, imu_y, imu_z],  # IMU-relative position
+            "position":     [rel_x, rel_y, rel_z],
             "altitude":     altitude,
             "yaw":          yaw,
-            "state":        drone_state,
+            "heading_deg":  math.degrees(yaw),
+            "attitude":     {"pitch": pitch, "roll": roll, "yaw": yaw},
+            "velocity":     [vx_est, vy_est, vertical_speed],
+            "state":        "velocity" if vel_mode else drone_state,
+            "mission_state": drone_state,
+            "airborne":     airborne,
+            "armed":        armed,
+            "connected":    True,     # sim stands in for a connected aircraft
+            "registered":   True,
+            "virtual_stick": vel_mode,
+            "battery":      100,
             "tof_array":    tof.get_distances_flat(),
             "map_active":   map_active_val,
             "mission_item": drone_state,

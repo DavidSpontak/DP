@@ -1,0 +1,9 @@
+// Versions pinned to what DJI's 5.18.0 sample is built and tested against.
+// Resist Android Studio's offers to upgrade AGP, Gradle or Kotlin here —
+// MSDK ships native libraries and does a fair amount of reflection, and
+// toolchain drift surfaces as confusing runtime failures rather than
+// compile errors.
+plugins {
+    id 'com.android.application' version '8.7.0' apply false
+    id 'org.jetbrains.kotlin.android' version '2.1.0' apply false
+}
