@@ -17,3 +17,4 @@ venv/
 .vscode/
 .DS_Store
 Thumbs.db
+ground_station/uav_bridge_app/gradle.properties
